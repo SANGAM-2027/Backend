@@ -1,9 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { validateEnv } from './env.js';
+import { DEV_ID_TOKEN_SECRET, validateEnv } from './env.js';
 
 describe('validateEnv', () => {
   it('applies defaults when variables are absent', () => {
-    expect(validateEnv({})).toEqual({ NODE_ENV: 'development', PORT: 3001, DATABASE_URL: undefined });
+    expect(validateEnv({})).toEqual({
+      NODE_ENV: 'development',
+      PORT: 3001,
+      DATABASE_URL: undefined,
+      GOOGLE_CLIENT_ID: undefined,
+      AUTH_DEV_ID_TOKEN_SECRET: DEV_ID_TOKEN_SECRET,
+      BOOTSTRAP_TOKEN: undefined,
+      BOOTSTRAP_ALLOWLISTED_GOOGLE_SUBJECT: undefined,
+      BOOTSTRAP_KEY: 'sangam-initial',
+      SESSION_TTL_SECONDS: 1_209_600,
+      SESSION_COOKIE_SECURE: false,
+    });
   });
 
   it('coerces PORT from a string', () => {
@@ -36,10 +47,54 @@ describe('validateEnv', () => {
     expect(() => validateEnv({ NODE_ENV: 'staging' })).toThrow(/NODE_ENV/);
   });
 
-  it('requires DATABASE_URL in production', () => {
-    expect(() => validateEnv({ NODE_ENV: 'production' })).toThrow(/DATABASE_URL is required/);
+  it('requires DATABASE_URL and GOOGLE_CLIENT_ID in production', () => {
+    expect(() => validateEnv({ NODE_ENV: 'production' })).toThrow(/DATABASE_URL/);
+    expect(() => validateEnv({ NODE_ENV: 'production' })).toThrow(/GOOGLE_CLIENT_ID/);
     expect(() =>
-      validateEnv({ NODE_ENV: 'production', DATABASE_URL: 'postgres://localhost/sangam' }),
+      validateEnv({
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgres://localhost/sangam',
+        GOOGLE_CLIENT_ID: 'sangam.apps.googleusercontent.com',
+      }),
     ).not.toThrow();
+  });
+
+  it('rejects the dev ID-token secret and insecure cookies in production', () => {
+    const production = {
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgres://localhost/sangam',
+      GOOGLE_CLIENT_ID: 'sangam.apps.googleusercontent.com',
+    };
+    expect(() => validateEnv({ ...production, AUTH_DEV_ID_TOKEN_SECRET: 'local-dev-secret-value' })).toThrow(
+      /AUTH_DEV_ID_TOKEN_SECRET/,
+    );
+    expect(() => validateEnv({ ...production, AUTH_DEV_ID_TOKEN_SECRET: 'local-dev-secret-value' })).not.toThrow(
+      /local-dev-secret-value/,
+    );
+    expect(() => validateEnv({ ...production, SESSION_COOKIE_SECURE: 'false' })).toThrow(/SESSION_COOKIE_SECURE/);
+  });
+
+  it('rejects a short bootstrap token without echoing it', () => {
+    expect(() => validateEnv({ BOOTSTRAP_TOKEN: 's3cret' })).toThrow(/BOOTSTRAP_TOKEN/);
+    expect(() => validateEnv({ BOOTSTRAP_TOKEN: 's3cret' })).not.toThrow(/s3cret/);
+  });
+
+  it('rejects the seed placeholder as the bootstrap subject override', () => {
+    expect(() =>
+      validateEnv({ BOOTSTRAP_ALLOWLISTED_GOOGLE_SUBJECT: 'pending-out-of-band-provisioning' }),
+    ).toThrow(/BOOTSTRAP_ALLOWLISTED_GOOGLE_SUBJECT/);
+  });
+
+  it('uses the dev ID-token verifier only when Google credentials are unset', () => {
+    expect(validateEnv({ GOOGLE_CLIENT_ID: 'sangam.apps.googleusercontent.com' }).AUTH_DEV_ID_TOKEN_SECRET).toBeUndefined();
+    expect(validateEnv({ NODE_ENV: 'test' }).AUTH_DEV_ID_TOKEN_SECRET).toBe(DEV_ID_TOKEN_SECRET);
+    expect(validateEnv({ NODE_ENV: 'test' }).SESSION_COOKIE_SECURE).toBe(false);
+    expect(
+      validateEnv({
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgres://localhost/sangam',
+        GOOGLE_CLIENT_ID: 'sangam.apps.googleusercontent.com',
+      }).SESSION_COOKIE_SECURE,
+    ).toBe(true);
   });
 });

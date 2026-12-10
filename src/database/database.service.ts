@@ -4,6 +4,11 @@ import pg from 'pg';
 import type { QueryResult, QueryResultRow } from 'pg';
 import type { Env } from '../config/env.js';
 
+export type SqlQuery = <R extends QueryResultRow = QueryResultRow>(
+  text: string,
+  params: readonly unknown[],
+) => Promise<QueryResult<R>>;
+
 export class DatabaseNotConfiguredError extends Error {
   constructor() {
     super('DATABASE_URL is not configured.');
@@ -45,6 +50,36 @@ export class DatabaseService implements OnModuleDestroy {
       throw new DatabaseNotConfiguredError();
     }
     return this.pool.query<R>(text, [...params]);
+  }
+
+  /**
+   * Run `work` in one transaction. Keep the callback free of network calls so
+   * row locks are not held while waiting on another service.
+   */
+  async transaction<T>(work: (query: SqlQuery) => Promise<T>): Promise<T> {
+    if (!this.pool) {
+      throw new DatabaseNotConfiguredError();
+    }
+    const client = await this.pool.connect();
+    const query: SqlQuery = (text, params) => client.query(text, [...params]);
+    try {
+      await client.query('BEGIN');
+      await client.query("SET LOCAL statement_timeout = '5s'");
+      try {
+        const result = await work(query);
+        await client.query('COMMIT');
+        return result;
+      } catch (error) {
+        try {
+          await client.query('ROLLBACK');
+        } catch (rollbackError) {
+          this.logger.error(`Transaction rollback failed: ${(rollbackError as Error).name}`);
+        }
+        throw error;
+      }
+    } finally {
+      client.release();
+    }
   }
 
   async checkConnection(): Promise<boolean> {
