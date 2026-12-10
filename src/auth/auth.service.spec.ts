@@ -20,6 +20,8 @@ function testConfig(overrides: Partial<Env> = {}): ConfigService<Env, true> {
     BOOTSTRAP_KEY: 'sangam-initial',
     SESSION_TTL_SECONDS: 3600,
     SESSION_COOKIE_SECURE: false,
+    INVITATION_TTL_SECONDS: 604_800,
+    PUBLIC_REGISTRATION_ENABLED: true,
     ...overrides,
   };
   return { get: (key: keyof Env) => values[key] } as unknown as ConfigService<Env, true>;

@@ -17,7 +17,8 @@
     "migrate": "tsc -p tsconfig.build.json && node dist/database/migrate.js",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "vitest run --config ./vitest.config.e2e.ts"
+    "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
+    "test:db": "vitest run --config ./vitest.config.db.ts"
   },
   "dependencies": {
     "@nestjs/common": "^12.6.3",

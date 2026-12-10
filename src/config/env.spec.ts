@@ -14,7 +14,25 @@ describe('validateEnv', () => {
       BOOTSTRAP_KEY: 'sangam-initial',
       SESSION_TTL_SECONDS: 1_209_600,
       SESSION_COOKIE_SECURE: false,
+      INVITATION_TTL_SECONDS: 604_800,
+      PUBLIC_REGISTRATION_ENABLED: true,
     });
+  });
+
+  it('keeps public registration closed in production unless enabled', () => {
+    const production = {
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgres://localhost/sangam',
+      GOOGLE_CLIENT_ID: 'sangam.apps.googleusercontent.com',
+    };
+    expect(validateEnv(production).PUBLIC_REGISTRATION_ENABLED).toBe(false);
+    expect(validateEnv({ ...production, PUBLIC_REGISTRATION_ENABLED: 'true' }).PUBLIC_REGISTRATION_ENABLED).toBe(true);
+    expect(() => validateEnv({ PUBLIC_REGISTRATION_ENABLED: 'yes' })).toThrow(/PUBLIC_REGISTRATION_ENABLED/);
+  });
+
+  it('bounds the invitation lifetime', () => {
+    expect(validateEnv({ INVITATION_TTL_SECONDS: '86400' }).INVITATION_TTL_SECONDS).toBe(86_400);
+    expect(() => validateEnv({ INVITATION_TTL_SECONDS: '60' })).toThrow(/INVITATION_TTL_SECONDS/);
   });
 
   it('coerces PORT from a string', () => {

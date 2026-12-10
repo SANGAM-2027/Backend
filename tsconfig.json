@@ -19,5 +19,5 @@
     "noUncheckedIndexedAccess": true,
     "types": ["node"]
   },
-  "include": ["src", "test", "vitest.config.ts", "vitest.config.e2e.ts"]
+  "include": ["src", "test", "vitest.config.ts", "vitest.config.e2e.ts", "vitest.config.db.ts"]
 }

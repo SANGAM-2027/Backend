@@ -27,6 +27,34 @@ The first administrator is claimed once with `POST /api/v1/auth/bootstrap`, head
 
 Sessions are `HttpOnly` cookies (`sangam_session`). Refresh and logout send the `sangam_csrf` cookie back in `X-CSRF-Token`. `GET /api/v1/auth/me` returns the signed-in account. Auth routes return 503 when `DATABASE_URL` is unset.
 
+## Edition setup, registration, and eligibility
+
+The launch sequence, with full contracts in `Documentation/API_SPECIFICATION.md`:
+
+1. The administrator creates the edition: `POST /api/v1/admin/editions` (`Idempotency-Key` UUID required). The eight website events are attached as drafts.
+2. The administrator invites an organizer for that edition: `POST /api/v1/organizer/invitations` with `role: "organizer"`. The organizer signs in with the returned token.
+3. The organizer publishes events (`PATCH /api/v1/organizer/events/{eventId}` with `status` and `expectedStatus`), then opens registration (`PATCH /api/v1/organizer/editions/{editionId}` with `status: "active"`, both window bounds, and `version`). `GET /api/v1/organizer/editions/{editionId}` shows current state.
+4. Athletes register through the website: `POST /registrations`. Only `individual` registrations are accepted. Each starts with pending eligibility, no Sangam ID, and no meal entitlement.
+5. The administrator marks each person eligible: `POST /api/v1/organizer/registrations/{registrationId}/participants/{participantId}/eligibility-decisions`. The first `eligible` decision assigns the next sequential Sangam ID for the edition's year: `SGM-2026-0001`, `SGM-2026-0002`, and so on. QR credentials are not issued yet (`qrCredentialStatus: "not_issued"`).
+6. The organizer invites volunteers with `role: "volunteer"`.
+
+Administrators cannot open registration, publish events, or invite volunteers. Organizers cannot create editions, invite organizers, or mark participants eligible; organizers and volunteers get `403` on the eligibility route.
+
+Migration `0004` adds the Sangam ID counter and the administrator-only `eligibility.decide` permission. Run `npm run migrate` before using these routes against PostgreSQL.
+
+## Database integration test
+
+`npm run test:db` runs every Phase 4A repository against the PostgreSQL in `Backend/.env` (it is skipped when `DATABASE_URL` is unset). All writes, including migration `0004` when it is not applied yet, run in transactions that are rolled back, and the test checks the row counts afterwards. The cross-connection counter test runs only once `0004` has been applied.
+
+## Environment
+
+Besides the variables in `.env.example`:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `INVITATION_TTL_SECONDS` | `604800` (7 days) | Staff invitation lifetime, 3600–2592000 |
+| `PUBLIC_REGISTRATION_ENABLED` | `true`, but `false` when `NODE_ENV=production` | Turns on persistence for `POST /registrations`. Keep it off in production until the consent wording is approved. |
+
 ## Scripts
 
 | Command | Purpose |
@@ -36,6 +64,7 @@ Sessions are `HttpOnly` cookies (`sangam_session`). Refresh and logout send the 
 | `npm run typecheck` | Type-check source and tests |
 | `npm test` | Unit tests (`src/**/*.spec.ts`) |
 | `npm run test:e2e` | HTTP tests (`test/**/*.e2e-spec.ts`) |
+| `npm run test:db` | Repository tests against the real PostgreSQL in `Backend/.env`, rolled back (`test/**/*.db-spec.ts`) |
 
 ## Layout
 
@@ -45,7 +74,14 @@ src/
   app.module.ts           wires config, database, and feature modules
   config/env.ts           Zod schema for environment variables
   database/               pg pool; DatabaseService.query(text, params)
-  auth/                   Google ID tokens, sessions, bootstrap, RBAC guards
+  auth/                   Google ID tokens, sessions, bootstrap, RBAC guards, edition scope
+  editions/               admin edition creation, organizer edition and event status
+  registrations/          website POST /registrations, Sangam ID format and reference generator
+  eligibility/            administrator eligibility decisions and sequential Sangam ID assignment
+  invitations/            one-time organizer and volunteer invitations
+  idempotency/            Idempotency-Key replay store and request fingerprints
+  audit/                  audit_logs writer
+  http/                   problem documents, Zod pipes, website {message} errors
   health/                 GET /health: controller -> service -> database
 test/                     end-to-end HTTP tests
 ```

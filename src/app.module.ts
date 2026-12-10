@@ -4,9 +4,13 @@ import { APP_FILTER } from '@nestjs/core';
 import { AuthModule } from './auth/auth.module.js';
 import { validateEnv } from './config/env.js';
 import { DatabaseModule } from './database/database.module.js';
+import { EditionsModule } from './editions/editions.module.js';
+import { EligibilityModule } from './eligibility/eligibility.module.js';
 import { HealthModule } from './health/health.module.js';
 import { ProblemFilter } from './http/problem.filter.js';
 import { RequestIdMiddleware } from './http/request-id.middleware.js';
+import { InvitationsModule } from './invitations/invitations.module.js';
+import { RegistrationsModule } from './registrations/registrations.module.js';
 
 @Module({
   imports: [
@@ -20,6 +24,10 @@ import { RequestIdMiddleware } from './http/request-id.middleware.js';
     DatabaseModule,
     HealthModule,
     AuthModule,
+    EditionsModule,
+    RegistrationsModule,
+    EligibilityModule,
+    InvitationsModule,
   ],
   providers: [{ provide: APP_FILTER, useClass: ProblemFilter }],
 })

@@ -1,0 +1,332 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { PgAuditStore } from '../src/audit/audit.store.js';
+import { PgAuthUnitOfWork } from '../src/auth/auth.repository.js';
+import { digestSecret, randomToken } from '../src/auth/session-token.js';
+import type { SqlQuery } from '../src/database/database.service.js';
+import { applyEnvLines } from '../src/database/migrate.js';
+import { splitSqlStatements } from '../src/database/sql-script.js';
+import { PgEditionsUnitOfWork } from '../src/editions/editions.repository.js';
+import { EVENT_CATALOG } from '../src/editions/event-catalog.js';
+import { PgEligibilityUnitOfWork } from '../src/eligibility/eligibility.repository.js';
+import { PgIdempotencyStore } from '../src/idempotency/idempotency.store.js';
+import { PgInvitationsUnitOfWork } from '../src/invitations/invitations.repository.js';
+import { formatSangamId, generateRegistrationReference, SANGAM_ID_PATTERN } from '../src/registrations/identifiers.js';
+import { PgRegistrationsUnitOfWork } from '../src/registrations/registrations.repository.js';
+
+/**
+ * Runs the Phase 4A repositories against the PostgreSQL in Backend/.env. Everything, including
+ * pending migration 0004 when it is not applied yet, runs in transactions that are rolled back,
+ * so the database is left exactly as it was.
+ */
+const envFile = new URL('../.env', import.meta.url);
+if (existsSync(envFile)) applyEnvLines(readFileSync(envFile, 'utf8'), process.env);
+const DATABASE_URL = process.env.DATABASE_URL;
+
+const MIGRATION_0004 = '0004_admin_eligibility_sequential_ids.sql';
+const PHASE_TABLES = [
+  'users',
+  'editions',
+  'events',
+  'participants',
+  'participant_registrations',
+  'registration_participant_eligibility',
+  'consent_records',
+  'event_registrations',
+  'duplicate_reviews',
+  'staff_invitations',
+  'idempotency_records',
+  'audit_logs',
+  'food_entitlements',
+];
+
+function connect(): pg.Client {
+  return new pg.Client({ connectionString: DATABASE_URL, connectionTimeoutMillis: 15_000, application_name: 'sangam-db-spec' });
+}
+
+function queryOf(client: pg.Client): SqlQuery {
+  return ((text: string, params: readonly unknown[]) => client.query(text, [...params])) as SqlQuery;
+}
+
+async function rowCounts(client: pg.Client): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  for (const table of PHASE_TABLES) {
+    const result = await client.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table}`);
+    counts[table] = result.rows[0]!.n;
+  }
+  const counter = await client.query<{ t: string | null }>("SELECT to_regclass('public.sangam_id_counters') AS t");
+  if (counter.rows[0]!.t) {
+    counts.sangam_id_counters = (await client.query<{ n: number }>('SELECT count(*)::int AS n FROM sangam_id_counters')).rows[0]!.n;
+  }
+  return counts;
+}
+
+/** Applies 0004 inside the open transaction unless the database already has it. */
+async function ensureMigration0004(client: pg.Client): Promise<boolean> {
+  const applied = await client.query('SELECT 1 FROM schema_migrations WHERE filename = $1', [MIGRATION_0004]);
+  if ((applied.rowCount ?? 0) > 0) return false;
+  const sql = readFileSync(new URL(`../migrations/${MIGRATION_0004}`, import.meta.url), 'utf8');
+  for (const statement of splitSqlStatements(sql)) await client.query(statement);
+  return true;
+}
+
+describe.skipIf(!DATABASE_URL)('Phase 4A repositories on PostgreSQL', () => {
+  const client = connect();
+  let before: Record<string, number>;
+  let migration0004Pending = false;
+
+  beforeAll(async () => {
+    await client.connect();
+    before = await rowCounts(client);
+    const applied = await client.query('SELECT 1 FROM schema_migrations WHERE filename = $1', [MIGRATION_0004]);
+    migration0004Pending = (applied.rowCount ?? 0) === 0;
+  });
+
+  afterAll(async () => {
+    try {
+      expect(await rowCounts(client)).toEqual(before);
+    } finally {
+      await client.end();
+    }
+  });
+
+  it('runs the full edition, registration, invitation, and eligibility flow, then rolls it back', async () => {
+    const query = queryOf(client);
+    await client.query('BEGIN');
+    try {
+      await client.query("SET LOCAL statement_timeout = '30s'");
+      await ensureMigration0004(client);
+      const suffix = randomUUID().slice(0, 8);
+
+      const auth = new PgAuthUnitOfWork(query);
+      const adminId = await auth.insertUser(`db-spec-admin-${suffix}@example.org`);
+
+      const editions = new PgEditionsUnitOfWork(query);
+      const edition = await editions.insertEdition({
+        editionKey: `db-spec-${suffix}`,
+        displayName: 'DB spec edition',
+        timeZone: 'Asia/Kolkata',
+        startsAt: new Date('2026-12-20T03:30:00Z'),
+        endsAt: new Date('2026-12-21T12:30:00Z'),
+      });
+      expect(edition).toMatchObject({ status: 'draft', version: 1, timeZone: 'Asia/Kolkata' });
+      expect(
+        await editions.insertEdition({ editionKey: `db-spec-${suffix}`, displayName: 'x', timeZone: 'UTC', startsAt: null, endsAt: null }),
+      ).toBeNull();
+      expect(await editions.attachEvents(edition!.id, EVENT_CATALOG, adminId)).toBe(EVENT_CATALOG.length);
+      const events = await editions.listEvents(edition!.id);
+      expect(events.map((event) => event.key).sort()).toEqual(EVENT_CATALOG.map((event) => event.key).sort());
+      expect(events.find((event) => event.key === 'blind-cricket')?.sportKey).toBe('cricket');
+
+      const athletics = events.find((event) => event.key === 'athletics')!;
+      const lockedEvent = await editions.lockEvent(athletics.id);
+      expect(lockedEvent).toMatchObject({ status: 'draft', editionStatus: 'draft' });
+      expect((await editions.updateEventStatus(athletics.id, 'published')).status).toBe('published');
+
+      const now = Date.now();
+      const locked = await editions.lockEdition(edition!.id);
+      const opened = await editions.updateEdition(edition!.id, locked!.version, {
+        status: 'active',
+        registrationOpensAt: new Date(now - 86_400_000),
+        registrationClosesAt: new Date(now + 86_400_000),
+        startsAt: locked!.startsAt,
+        endsAt: locked!.endsAt,
+      });
+      expect(opened).toMatchObject({ status: 'active', version: 2 });
+      expect(await editions.updateEdition(edition!.id, 1, { ...opened!, status: 'active' })).toBeNull();
+      expect((await editions.findEdition(edition!.id))?.version).toBe(2);
+
+      const idempotency = new PgIdempotencyStore(query);
+      const scope = { scope: 'db.spec', actorUserId: null, key: randomUUID() };
+      await idempotency.lock(scope);
+      expect(await idempotency.find(scope)).toBeNull();
+      await idempotency.save({
+        ...scope,
+        fingerprint: Buffer.alloc(32, 1),
+        status: 201,
+        body: { ok: true },
+        resourceType: 'edition',
+        resourceId: edition!.id,
+        expiresAt: new Date(now + 60_000),
+      });
+      expect(await idempotency.find(scope)).toMatchObject({ status: 201, body: { ok: true } });
+      await new PgAuditStore(query).insert({
+        actorUserId: adminId,
+        actorRoleKey: 'system_administrator',
+        action: 'db.spec',
+        resourceType: 'edition',
+        resourceId: edition!.id,
+        editionId: edition!.id,
+        requestId: 'req_dbspec01',
+        changeSummary: { ok: true },
+      });
+
+      const registrations = new PgRegistrationsUnitOfWork(query);
+      expect((await registrations.listActiveEditions()).map((row) => row.id)).toContain(edition!.id);
+      expect((await registrations.findEventsByKeys(edition!.id, ['athletics', 'chess'])).map((row) => row.status).sort()).toEqual([
+        'draft',
+        'published',
+      ]);
+      const needs = await registrations.findNeedTypes(['screen-reader-material']);
+      const foodTypeId = await registrations.findFoodPreferenceType('veg');
+      const consentTypes = await registrations.findCurrentConsentTypes(['accuracy', 'medical_fitness', 'data_processing', 'media'], new Date());
+      expect(needs).toHaveLength(1);
+      expect(foodTypeId).not.toBeNull();
+      expect(consentTypes).toHaveLength(4);
+
+      const people: { registrationId: string; participantId: string }[] = [];
+      for (let index = 0; index < 3; index += 1) {
+        const email = `db-spec-athlete-${suffix}@example.org`;
+        const participantId = await registrations.insertParticipant({ displayName: `Athlete ${index}`, email, phone: '9876543210', city: 'Pune', gender: null });
+        const reference = generateRegistrationReference();
+        const registration = {
+          reference,
+          editionId: edition!.id,
+          participantId,
+          registrationType: 'individual',
+          fullName: `Athlete ${index}`,
+          email,
+          phone: '9876543210',
+          city: 'Pune',
+          age: 19,
+          gender: null,
+          institution: 'School',
+          payloadVersion: 'website-v1',
+        };
+        const registrationId = await registrations.insertRegistration(registration);
+        expect(registrationId).not.toBeNull();
+        expect(await registrations.insertRegistration({ ...registration, participantId })).toBeNull();
+        await registrations.insertPendingEligibility(registrationId!, participantId);
+        await registrations.insertSubmittedHistory(registrationId!, 'req_dbspec01');
+        await registrations.insertEmergencyContact(registrationId!, { name: 'Parent', relation: 'Parent', phone: '9876543210' });
+        await registrations.insertFoodPreference(registrationId!, foodTypeId!, null);
+        await registrations.insertConsents(
+          registrationId!,
+          participantId,
+          consentTypes.map((type) => ({ consentTypeId: type.id, choice: type.key === 'media' ? 'declined' : 'granted' })),
+        );
+        const recordId = await registrations.insertAccessibilityRecord({
+          participantId,
+          registrationId: registrationId!,
+          category: 'visual',
+          categoryOther: null,
+          assistiveDevices: null,
+          notes: null,
+        });
+        await registrations.insertNeedSelections(recordId, needs.map((need) => need.id));
+        await registrations.insertEventSelections(registrationId!, participantId, [athletics.id]);
+        const candidate = await registrations.findDuplicateCandidate({
+          editionId: edition!.id,
+          email,
+          registrationType: 'individual',
+          excludeRegistrationId: registrationId!,
+        });
+        if (index === 0) expect(candidate).toBeNull();
+        else {
+          expect(candidate).toBe(people[0]!.participantId);
+          await registrations.insertDuplicateReview({ editionId: edition!.id, registrationId: registrationId!, candidateParticipantId: candidate!, reasonCode: 'email_edition_type' });
+        }
+        people.push({ registrationId: registrationId!, participantId });
+      }
+      const entitlements = await client.query('SELECT count(*)::int AS n FROM food_entitlements WHERE participant_id = ANY($1::uuid[])', [
+        people.map((person) => person.participantId),
+      ]);
+      expect(entitlements.rows[0].n).toBe(0);
+
+      const invitations = new PgInvitationsUnitOfWork(query);
+      expect(await invitations.findEditionStatus(edition!.id)).toBe('active');
+      expect(await invitations.findUserEmail(adminId)).toBe(`db-spec-admin-${suffix}@example.org`);
+      await invitations.lockInvitationTarget(`lead-${suffix}@example.org`, 'organizer', edition!.id);
+      expect(await invitations.hasPendingInvitation(`lead-${suffix}@example.org`, 'organizer', edition!.id)).toBe(false);
+      const invitation = await invitations.insertInvitation({
+        emailNormalized: `lead-${suffix}@example.org`,
+        roleKey: 'organizer',
+        editionId: edition!.id,
+        stationId: null,
+        tokenDigest: digestSecret(randomToken()),
+        createdByUserId: adminId,
+        expiresAt: new Date(now + 3_600_000),
+      });
+      expect(invitation?.id).toEqual(expect.any(String));
+      expect(await invitations.hasPendingInvitation(`lead-${suffix}@example.org`, 'organizer', edition!.id)).toBe(true);
+      expect(
+        await invitations.insertInvitation({
+          emailNormalized: `x-${suffix}@example.org`,
+          roleKey: 'nobody',
+          editionId: edition!.id,
+          stationId: null,
+          tokenDigest: digestSecret(randomToken()),
+          createdByUserId: adminId,
+          expiresAt: new Date(now + 3_600_000),
+        }),
+      ).toBeNull();
+      const meal = await client.query<{ id: string }>(
+        `INSERT INTO meal_services (edition_id, service_key, meal_period, service_date, status)
+         VALUES ($1, 'db-spec-lunch', 'lunch', '2026-12-20', 'draft') RETURNING id`,
+        [edition!.id],
+      );
+      const station = await client.query<{ id: string }>(
+        `INSERT INTO service_stations (meal_service_id, station_code, display_name, status)
+         VALUES ($1, 'A', 'Counter A', 'active') RETURNING id`,
+        [meal.rows[0]!.id],
+      );
+      expect(await invitations.findStationEdition(station.rows[0]!.id)).toBe(edition!.id);
+
+      const eligibility = new PgEligibilityUnitOfWork(query);
+      const permission = await client.query(
+        `SELECT r.role_key FROM role_permissions rp
+         JOIN roles r ON r.id = rp.role_id JOIN permissions p ON p.id = rp.permission_id
+         WHERE p.permission_key = 'eligibility.decide'`,
+      );
+      expect(permission.rows.map((row) => row.role_key)).toEqual(['system_administrator']);
+
+      const startNumber = (await client.query<{ n: number | null }>('SELECT last_number AS n FROM sangam_id_counters WHERE id_year = 2026')).rows[0]?.n ?? 0;
+      const assigned: string[] = [];
+      for (const person of people) {
+        const row = await eligibility.lockEligibility(person.registrationId, person.participantId);
+        expect(row).toMatchObject({ status: 'pending', sangamId: null, editionId: edition!.id, editionTimeZone: 'Asia/Kolkata' });
+        expect(await eligibility.recordDecision(row!.id, { status: 'eligible', decidedByUserId: adminId, reasonCode: null })).toBeInstanceOf(Date);
+        const sequence = await eligibility.nextSangamIdNumber(2026);
+        const result = await eligibility.assignSangamId(person.participantId, formatSangamId(2026, sequence));
+        expect(result.sangamId).toMatch(SANGAM_ID_PATTERN);
+        assigned.push(result.sangamId);
+      }
+      expect(assigned).toEqual([1, 2, 3].map((offset) => formatSangamId(2026, startNumber + offset)));
+      if (startNumber === 0) expect(assigned).toEqual(['SGM-2026-0001', 'SGM-2026-0002', 'SGM-2026-0003']);
+      await expect(eligibility.assignSangamId(people[0]!.participantId, 'SGM-2026-9998')).rejects.toThrow('already has a Sangam ID');
+
+      const decided = await eligibility.lockEligibility(people[0]!.registrationId, people[0]!.participantId);
+      expect(decided).toMatchObject({ status: 'eligible', sangamId: assigned[0] });
+
+      await client.query('SAVEPOINT duplicate_id');
+      const other = await registrations.insertParticipant({ displayName: 'Dup', email: `dup-${suffix}@example.org`, phone: '9876543210', city: 'Pune', gender: null });
+      await expect(eligibility.assignSangamId(other, assigned[0]!)).rejects.toMatchObject({ code: '23505' });
+      await client.query('ROLLBACK TO SAVEPOINT duplicate_id');
+    } finally {
+      await client.query('ROLLBACK');
+    }
+  });
+
+  it('gives concurrent decisions consecutive numbers across connections', async (context) => {
+    // Two connections only share the counter table once 0004 is committed by `npm run migrate`.
+    if (migration0004Pending) context.skip();
+    const [a, b] = [connect(), connect()];
+    await Promise.all([a.connect(), b.connect()]);
+    try {
+      await a.query('BEGIN');
+      await b.query('BEGIN');
+      const first = await new PgEligibilityUnitOfWork(queryOf(a)).nextSangamIdNumber(9999);
+      const waiting = new PgEligibilityUnitOfWork(queryOf(b)).nextSangamIdNumber(9999);
+      const raced = await Promise.race([waiting.then(() => 'finished'), new Promise((resolve) => setTimeout(() => resolve('blocked'), 300))]);
+      expect(raced).toBe('blocked');
+      await a.query('COMMIT');
+      expect(await waiting).toBe(first + 1);
+      await b.query('ROLLBACK');
+      await a.query('DELETE FROM sangam_id_counters WHERE id_year = 9999');
+    } finally {
+      await Promise.all([a.end(), b.end()]);
+    }
+  });
+});

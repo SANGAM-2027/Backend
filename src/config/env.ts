@@ -29,6 +29,11 @@ export const envSchema = z
       emptyToUndefined,
       z.enum(['true', 'false']).optional(),
     ),
+    INVITATION_TTL_SECONDS: z.coerce.number().int().min(3600).max(2_592_000).default(604_800),
+    PUBLIC_REGISTRATION_ENABLED: z.preprocess(
+      emptyToUndefined,
+      z.enum(['true', 'false']).optional(),
+    ),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production' && !env.DATABASE_URL) {
@@ -82,6 +87,11 @@ export const envSchema = z
     SESSION_COOKIE_SECURE: env.SESSION_COOKIE_SECURE
       ? env.SESSION_COOKIE_SECURE === 'true'
       : env.NODE_ENV === 'production',
+    INVITATION_TTL_SECONDS: env.INVITATION_TTL_SECONDS,
+    // Production keeps POST /registrations closed until the consent wording is approved.
+    PUBLIC_REGISTRATION_ENABLED: env.PUBLIC_REGISTRATION_ENABLED
+      ? env.PUBLIC_REGISTRATION_ENABLED === 'true'
+      : env.NODE_ENV !== 'production',
   }));
 
 export type Env = z.infer<typeof envSchema>;

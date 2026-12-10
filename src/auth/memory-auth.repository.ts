@@ -166,6 +166,34 @@ export class MemoryAuthRepository extends AuthRepository {
     });
   }
 
+  /** Accepts an invitation stored by another repository, which keeps only the token digest. */
+  seedInvitationDigest(input: {
+    id: string;
+    emailNormalized: string;
+    roleKey: RoleKey;
+    editionId: string | null;
+    createdByUserId: string;
+    digestHex: string;
+    expiresAt: Date;
+  }): void {
+    this.state.invitations.push({
+      id: input.id,
+      emailNormalized: input.emailNormalized,
+      roleKey: input.roleKey,
+      roleId: ROLE_IDS[input.roleKey],
+      editionId: input.editionId,
+      createdByUserId: input.createdByUserId,
+      digestHex: input.digestHex,
+      expiresAt: input.expiresAt,
+      acceptedAt: null,
+      revokedAt: null,
+    });
+  }
+
+  userEmail(userId: string): string | null {
+    return this.state.users.find((row) => row.id === userId)?.email ?? null;
+  }
+
   setUserStatus(userId: string, status: string): void {
     const user = this.state.users.find((row) => row.id === userId);
     if (user) user.status = status;

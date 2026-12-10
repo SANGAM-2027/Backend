@@ -52,7 +52,7 @@ export const ROLE_CATALOG = {
   system_administrator: {
     displayName: 'System administrator',
     description: 'Accounts, role grants, audit, and system configuration.',
-    permissions: [...SELF_SERVICE, 'account.manage', 'role.manage', 'audit.read', 'system.manage'],
+    permissions: [...SELF_SERVICE, 'account.manage', 'role.manage', 'audit.read', 'system.manage', 'eligibility.decide'],
   },
 } as const;
 
