@@ -139,6 +139,79 @@ export interface MemoryRedemption {
   redeemedAt: Date;
 }
 
+export interface MemoryVenue {
+  id: string;
+  editionId: string;
+  parentVenueId: string | null;
+  venueKey: string;
+  displayName: string;
+  kind: string;
+  status: string;
+  notes: string | null;
+  createdByUserId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface MemorySchedule {
+  id: string;
+  editionId: string;
+  eventId: string;
+  venueId: string | null;
+  scheduleKey: string;
+  title: string;
+  startsAt: Date;
+  endsAt: Date;
+  status: string;
+  notes: string | null;
+  version: number;
+  createdByUserId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface MemoryFixture {
+  id: string;
+  editionId: string;
+  eventId: string;
+  scheduleId: string | null;
+  venueId: string | null;
+  fixtureKey: string;
+  roundLabel: string;
+  matchNumber: number;
+  sideAName: string;
+  sideBName: string;
+  sideAInstitutionKey: string;
+  sideAInstitutionName: string;
+  sideBInstitutionKey: string;
+  sideBInstitutionName: string;
+  startsAt: Date | null;
+  status: string;
+  version: number;
+  scoreA: number | null;
+  scoreB: number | null;
+  outcome: string | null;
+  finalizedAt: Date | null;
+  recordedByUserId: string | null;
+  createdByUserId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface MemoryStanding {
+  editionId: string;
+  eventId: string;
+  institutionKey: string;
+  institutionName: string;
+  played: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  points: number;
+  scoreFor: number;
+  scoreAgainst: number;
+}
+
 export interface MemoryScanAttempt {
   id: string;
   clientEventId: string;
@@ -181,6 +254,10 @@ export interface MemoryState {
   volunteerProfiles: { id: string; userId: string; displayName: string; status: string }[];
   volunteerAssignments: MemoryVolunteerAssignment[];
   scanAttempts: MemoryScanAttempt[];
+  venues: MemoryVenue[];
+  schedules: MemorySchedule[];
+  fixtures: MemoryFixture[];
+  standings: MemoryStanding[];
   sangamIdCounters: Record<number, number>;
   invitations: MemoryInvitation[];
   idempotency: { scope: string; actorUserId: string | null; key: string; fingerprintHex: string; status: number; body: unknown }[];
@@ -222,6 +299,10 @@ function seededState(): MemoryState {
     volunteerProfiles: [],
     volunteerAssignments: [],
     scanAttempts: [],
+    venues: [],
+    schedules: [],
+    fixtures: [],
+    standings: [],
     sangamIdCounters: {},
     invitations: [],
     idempotency: [],

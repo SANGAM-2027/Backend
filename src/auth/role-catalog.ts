@@ -36,6 +36,8 @@ export const ROLE_CATALOG = {
       'participant.read',
       'event.manage',
       'event.read_draft',
+      'schedule.manage',
+      'result.record',
       'sport.manage',
       'volunteer.manage',
       'volunteer.assignment.manage',

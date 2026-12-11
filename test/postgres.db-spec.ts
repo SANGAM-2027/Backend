@@ -4,6 +4,13 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PgAuditStore } from '../src/audit/audit.store.js';
 import { PgAuthUnitOfWork } from '../src/auth/auth.repository.js';
+import type { Actor } from '../src/auth/edition-scope.js';
+import { permissionsFor, type RoleKey } from '../src/auth/role-catalog.js';
+import { createScheduleBodySchema, createVenueBodySchema, recordResultBodySchema } from '../src/competition/competition.schemas.js';
+import { CompetitionRepository, PgCompetitionUnitOfWork, type CompetitionUnitOfWork } from '../src/competition/competition.repository.js';
+import { CompetitionService } from '../src/competition/competition.service.js';
+import { problemFromZod } from '../src/http/api-problem.js';
+import { rankStandings } from '../src/competition/standings.js';
 import { digestSecret, randomToken } from '../src/auth/session-token.js';
 import type { SqlQuery } from '../src/database/database.service.js';
 import { applyEnvLines } from '../src/database/migrate.js';
@@ -32,6 +39,7 @@ if (existsSync(envFile)) applyEnvLines(readFileSync(envFile, 'utf8'), process.en
 const DATABASE_URL = process.env.DATABASE_URL;
 
 const MIGRATION_0004 = '0004_admin_eligibility_sequential_ids.sql';
+const MIGRATION_0005 = '0005_schedules_fixtures_leaderboards.sql';
 const PHASE_TABLES = [
   'users',
   'editions',
@@ -70,11 +78,30 @@ async function rowCounts(client: pg.Client): Promise<Record<string, number>> {
     const result = await client.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table}`);
     counts[table] = result.rows[0]!.n;
   }
+  for (const table of ['venues', 'event_schedules', 'fixtures', 'event_standings']) {
+    const present = await client.query<{ t: string | null }>('SELECT to_regclass($1) AS t', [`public.${table}`]);
+    if (present.rows[0]?.t) {
+      counts[table] = (await client.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${table}`)).rows[0]!.n;
+    }
+  }
   const counter = await client.query<{ t: string | null }>("SELECT to_regclass('public.sangam_id_counters') AS t");
   if (counter.rows[0]!.t) {
     counts.sangam_id_counters = (await client.query<{ n: number }>('SELECT count(*)::int AS n FROM sangam_id_counters')).rows[0]!.n;
   }
   return counts;
+}
+
+/** Applies 0005 inside the open transaction unless the database already has it. */
+async function ensureMigration0005(client: pg.Client): Promise<boolean> {
+  const applied = await client.query('SELECT 1 FROM schema_migrations WHERE filename = $1', [MIGRATION_0005]);
+  if ((applied.rowCount ?? 0) > 0) return false;
+  const sql = readFileSync(new URL(`../migrations/${MIGRATION_0005}`, import.meta.url), 'utf8');
+  for (const statement of splitSqlStatements(sql)) await client.query(statement);
+  return true;
+}
+
+function staffActor(userId: string, key: RoleKey, editionId: string | null): Actor {
+  return { userId, roles: [{ key, editionId }], permissions: new Set(permissionsFor(key)) };
 }
 
 /** Applies 0004 inside the open transaction unless the database already has it. */
@@ -607,6 +634,204 @@ describe.skipIf(!DATABASE_URL)('Phase 4A repositories on PostgreSQL', () => {
       await a.query('DELETE FROM sangam_id_counters WHERE id_year = 9999');
     } finally {
       await Promise.all([a.end(), b.end()]);
+    }
+  });
+});
+
+describe.skipIf(!DATABASE_URL)('Phase 5 schedules, results, and leaderboards on PostgreSQL', () => {
+  const client = connect();
+  let before: Record<string, number>;
+
+  beforeAll(async () => {
+    await client.connect();
+    before = await rowCounts(client);
+  });
+
+  afterAll(async () => {
+    try {
+      expect(await rowCounts(client)).toEqual(before);
+    } finally {
+      await client.end();
+    }
+  });
+
+  it('creates a schedule, finalizes results, ranks the points table, and rejects unknown fields and other roles', async () => {
+    const unknown = createVenueBodySchema.safeParse({
+      editionId: '00000000-0000-4000-8000-000000000001',
+      venueKey: 'main-ground',
+      displayName: 'Main ground',
+      kind: 'venue',
+      note: 'extra',
+    });
+    expect(unknown.success).toBe(false);
+    if (!unknown.success) {
+      expect(problemFromZod(unknown.error).problem.errors[0]).toMatchObject({ field: 'note', code: 'UNKNOWN_FIELD' });
+    }
+
+    const query = queryOf(client);
+    await client.query('BEGIN');
+    try {
+      await client.query("SET LOCAL statement_timeout = '30s'");
+      await ensureMigration0004(client);
+      await ensureMigration0005(client);
+      const suffix = randomUUID().slice(0, 8);
+      const auth = new PgAuthUnitOfWork(query);
+      const organizerId = await auth.insertUser(`db-spec-organizer-${suffix}@example.org`);
+      const editions = new PgEditionsUnitOfWork(query);
+      const edition = await editions.insertEdition({
+        editionKey: `db-phase5-${suffix}`,
+        displayName: 'Phase 5 edition',
+        timeZone: 'Asia/Kolkata',
+        startsAt: new Date('2026-12-20T03:30:00Z'),
+        endsAt: new Date('2026-12-21T12:30:00Z'),
+      });
+      await editions.attachEvents(edition!.id, EVENT_CATALOG, organizerId);
+      const events = await editions.listEvents(edition!.id);
+      const athletics = events.find((event) => event.key === 'athletics')!;
+      await editions.updateEventStatus(athletics.id, 'published');
+
+      const service = new CompetitionService(
+        new (class extends CompetitionRepository {
+          transaction<T>(work: (unit: CompetitionUnitOfWork) => Promise<T>): Promise<T> {
+            return work(new PgCompetitionUnitOfWork(query));
+          }
+        })(),
+      );
+      const organizer = staffActor(organizerId, 'organizer', edition!.id);
+      const volunteer = staffActor(randomUUID(), 'volunteer', edition!.id);
+      const venueBody = createVenueBodySchema.parse({ editionId: edition!.id, venueKey: 'main-ground', displayName: 'Main ground', kind: 'venue' });
+      await expect(service.createVenue({ actor: volunteer, body: venueBody, requestId: 'req_phase5' })).rejects.toMatchObject({
+        problem: { code: 'FORBIDDEN' },
+      });
+      const venue = await service.createVenue({ actor: organizer, body: venueBody, requestId: 'req_phase5' });
+      const court = await service.createVenue({
+        actor: organizer,
+        body: createVenueBodySchema.parse({
+          editionId: edition!.id,
+          venueKey: 'court-1',
+          displayName: 'Court 1',
+          kind: 'court',
+          parentVenueId: venue.venueId,
+        }),
+        requestId: 'req_phase5',
+      });
+      const schedule = await service.createSchedule({
+        actor: organizer,
+        eventId: athletics.id,
+        body: createScheduleBodySchema.parse({
+          scheduleKey: 'heat-1',
+          title: 'Heat 1',
+          startsAt: '2026-12-20T09:00:00+05:30',
+          endsAt: '2026-12-20T11:00:00+05:30',
+          venueId: court.venueId,
+          status: 'published',
+        }),
+        requestId: 'req_phase5',
+      });
+      expect(schedule).toMatchObject({ status: 'published', version: 1, eventKey: 'athletics' });
+      expect((await service.listPublicSchedules({ editionId: edition!.id, eventId: athletics.id })).schedules).toHaveLength(1);
+
+      const unit = new PgCompetitionUnitOfWork(query);
+      const first = await unit.insertFixture({
+        editionId: edition!.id,
+        eventId: athletics.id,
+        scheduleId: schedule.scheduleId,
+        venueId: court.venueId,
+        fixtureKey: 'ath-1',
+        roundLabel: 'Pool',
+        matchNumber: 1,
+        sideAName: 'A',
+        sideBName: 'B',
+        sideAInstitutionKey: 'city school',
+        sideAInstitutionName: 'City School',
+        sideBInstitutionKey: 'river club',
+        sideBInstitutionName: 'River Club',
+        startsAt: null,
+        createdByUserId: organizerId,
+      });
+      const second = await unit.insertFixture({
+        editionId: edition!.id,
+        eventId: athletics.id,
+        scheduleId: null,
+        venueId: null,
+        fixtureKey: 'ath-2',
+        roundLabel: 'Pool',
+        matchNumber: 2,
+        sideAName: 'H',
+        sideBName: 'R',
+        sideAInstitutionKey: 'hill academy',
+        sideAInstitutionName: 'Hill Academy',
+        sideBInstitutionKey: 'river club',
+        sideBInstitutionName: 'River Club',
+        startsAt: null,
+        createdByUserId: organizerId,
+      });
+      expect('row' in first && 'row' in second).toBe(true);
+      if (!('row' in first) || !('row' in second)) return;
+      await service.recordResult({
+        actor: organizer,
+        fixtureId: first.row.id,
+        body: recordResultBodySchema.parse({ expectedVersion: 1, scoreA: 2, scoreB: 0, finalize: true }),
+        requestId: 'req_phase5',
+      });
+      const board = await service.recordResult({
+        actor: organizer,
+        fixtureId: second.row.id,
+        body: recordResultBodySchema.parse({ expectedVersion: 1, scoreA: 2, scoreB: 0, finalize: true }),
+        requestId: 'req_phase5',
+      });
+      const stored = await client.query<{
+        institution_key: string;
+        institution_name: string;
+        played: number;
+        wins: number;
+        draws: number;
+        losses: number;
+        points: number;
+        score_for: number;
+        score_against: number;
+      }>(
+        `SELECT institution_key, institution_name, played, wins, draws, losses, points, score_for, score_against
+         FROM event_standings
+         WHERE event_id = $1
+         ORDER BY points DESC, (score_for - score_against) DESC, score_for DESC, wins DESC, institution_name ASC, institution_key ASC`,
+        [athletics.id],
+      );
+      const ranked = rankStandings(
+        stored.rows.map((row) => ({
+          institutionKey: row.institution_key,
+          institutionName: row.institution_name,
+          played: row.played,
+          wins: row.wins,
+          draws: row.draws,
+          losses: row.losses,
+          points: row.points,
+          scoreFor: row.score_for,
+          scoreAgainst: row.score_against,
+        })),
+      );
+      expect(ranked.map((row) => [row.rank, row.institutionName, row.points])).toEqual([
+        [1, 'City School', 3],
+        [1, 'Hill Academy', 3],
+        [3, 'River Club', 0],
+      ]);
+      expect(board.standings?.map((row) => [row.rank, row.institutionName])).toEqual(ranked.map((row) => [row.rank, row.institutionName]));
+
+      await client.query('SAVEPOINT bad_parent');
+      await expect(
+        client.query(
+          `INSERT INTO venues (edition_id, parent_venue_id, venue_key, display_name, kind, status)
+           VALUES ($1, $2, 'nested-court', 'Nested', 'court', 'active')`,
+          [edition!.id, court.venueId],
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+      await client.query('ROLLBACK TO SAVEPOINT bad_parent');
+
+      await client.query('SAVEPOINT bad_result');
+      await expect(client.query(`UPDATE fixtures SET status = 'cancelled' WHERE id = $1`, [first.row.id])).rejects.toMatchObject({ code: '23514' });
+      await client.query('ROLLBACK TO SAVEPOINT bad_result');
+    } finally {
+      await client.query('ROLLBACK');
     }
   });
 });
