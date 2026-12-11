@@ -3,6 +3,30 @@ import type { QueryResultRow } from 'pg';
 import { PgAuditStore, type AuditStore } from '../audit/audit.store.js';
 import { DatabaseService, type SqlQuery } from '../database/database.service.js';
 import { PgIdempotencyStore, type IdempotencyStore } from '../idempotency/idempotency.store.js';
+import { PgQrCredentialStore, type QrCredentialStore } from '../qr/qr-credential.store.js';
+
+export interface RegistrationListFilter {
+  editionId: string;
+  eligibility: string | null;
+  registrationType: string | null;
+  /** Exclusive lower bound on the eligibility row id. */
+  afterId: string | null;
+  limit: number;
+}
+
+export interface RegistrationListRow {
+  eligibilityId: string;
+  registrationId: string;
+  registrationReference: string;
+  registrationType: string;
+  participantId: string;
+  displayName: string;
+  sangamId: string | null;
+  eligibility: string;
+  hasActiveCredential: boolean;
+  submittedAt: Date | null;
+  decidedAt: Date | null;
+}
 
 export interface EligibilityRow {
   id: string;
@@ -24,6 +48,10 @@ export interface SangamIdAssignment {
 export interface EligibilityUnitOfWork {
   readonly idempotency: IdempotencyStore;
   readonly audit: AuditStore;
+  readonly qrCredentials: QrCredentialStore;
+  editionExists(editionId: string): Promise<boolean>;
+  /** One row per person on a registration (applicant and each team member), ordered by row id. */
+  listRegistrations(filter: RegistrationListFilter): Promise<RegistrationListRow[]>;
   /** Locks the decision row and the participant row for the rest of the transaction. */
   lockEligibility(registrationId: string, participantId: string): Promise<EligibilityRow | null>;
   recordDecision(
@@ -59,10 +87,53 @@ export class PgEligibilityRepository extends EligibilityRepository {
 export class PgEligibilityUnitOfWork implements EligibilityUnitOfWork {
   readonly idempotency: IdempotencyStore;
   readonly audit: AuditStore;
+  readonly qrCredentials: QrCredentialStore;
 
   constructor(private readonly query: SqlQuery) {
     this.idempotency = new PgIdempotencyStore(query);
     this.audit = new PgAuditStore(query);
+    this.qrCredentials = new PgQrCredentialStore(query);
+  }
+
+  async editionExists(editionId: string): Promise<boolean> {
+    const result = await this.query('SELECT 1 FROM editions WHERE id = $1', [editionId]);
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async listRegistrations(filter: RegistrationListFilter): Promise<RegistrationListRow[]> {
+    const result = await this.query<ListSql>(
+      `SELECT e.id, e.registration_id, r.registration_reference, r.registration_type, e.participant_id,
+              p.display_name, p.sangam_id, e.status, r.submitted_at, e.decided_at,
+              EXISTS (
+                SELECT 1 FROM participant_qr_credentials c
+                WHERE c.participant_id = e.participant_id
+                  AND c.edition_id = r.edition_id
+                  AND c.revoked_at IS NULL
+              ) AS has_active_credential
+       FROM registration_participant_eligibility e
+       JOIN participant_registrations r ON r.id = e.registration_id
+       JOIN participants p ON p.id = e.participant_id
+       WHERE r.edition_id = $1
+         AND ($2::varchar IS NULL OR e.status = $2)
+         AND ($3::varchar IS NULL OR r.registration_type = $3)
+         AND ($4::uuid IS NULL OR e.id > $4)
+       ORDER BY e.id
+       LIMIT $5`,
+      [filter.editionId, filter.eligibility, filter.registrationType, filter.afterId, filter.limit],
+    );
+    return result.rows.map((row) => ({
+      eligibilityId: row.id,
+      registrationId: row.registration_id,
+      registrationReference: row.registration_reference,
+      registrationType: row.registration_type,
+      participantId: row.participant_id,
+      displayName: row.display_name,
+      sangamId: row.sangam_id,
+      eligibility: row.status,
+      hasActiveCredential: row.has_active_credential,
+      submittedAt: row.submitted_at,
+      decidedAt: row.decided_at,
+    }));
   }
 
   async lockEligibility(registrationId: string, participantId: string): Promise<EligibilityRow | null> {
@@ -134,6 +205,20 @@ export class PgEligibilityUnitOfWork implements EligibilityUnitOfWork {
     if (!row) throw new Error('Participant already has a Sangam ID.');
     return { sangamId: row.sangam_id, assignedAt: row.sangam_id_assigned_at };
   }
+}
+
+interface ListSql extends QueryResultRow {
+  id: string;
+  registration_id: string;
+  registration_reference: string;
+  registration_type: string;
+  participant_id: string;
+  display_name: string;
+  sangam_id: string | null;
+  status: string;
+  submitted_at: Date | null;
+  decided_at: Date | null;
+  has_active_credential: boolean;
 }
 
 interface CounterSql extends QueryResultRow {

@@ -10,7 +10,11 @@ import { HealthModule } from './health/health.module.js';
 import { ProblemFilter } from './http/problem.filter.js';
 import { RequestIdMiddleware } from './http/request-id.middleware.js';
 import { InvitationsModule } from './invitations/invitations.module.js';
+import { MealsModule } from './meals/meals.module.js';
+import { QrModule } from './qr/qr.module.js';
 import { RegistrationsModule } from './registrations/registrations.module.js';
+import { ScannerModule } from './scanner/scanner.module.js';
+import { VolunteersModule } from './volunteers/volunteers.module.js';
 
 @Module({
   imports: [
@@ -28,6 +32,10 @@ import { RegistrationsModule } from './registrations/registrations.module.js';
     RegistrationsModule,
     EligibilityModule,
     InvitationsModule,
+    QrModule,
+    MealsModule,
+    VolunteersModule,
+    ScannerModule,
   ],
   providers: [{ provide: APP_FILTER, useClass: ProblemFilter }],
 })

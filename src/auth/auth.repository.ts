@@ -91,6 +91,8 @@ export interface AuthUnitOfWork {
   linkParticipantsByEmail(userId: string, email: string): Promise<number>;
   findInvitationByDigest(digest: Buffer): Promise<InvitationRow | null>;
   acceptInvitation(id: string): Promise<boolean>;
+  /** Creates the user's scanner profile on first volunteer acceptance; later calls keep the existing row. */
+  ensureVolunteerProfile(userId: string, displayName: string): Promise<void>;
   insertSession(userId: string, digest: Buffer, expiresAt: Date): Promise<string>;
   findSessionByDigest(digest: Buffer): Promise<SessionRow | null>;
   revokeSession(id: string): Promise<void>;
@@ -333,6 +335,15 @@ export class PgAuthUnitOfWork implements AuthUnitOfWork {
       [id],
     );
     return (result.rowCount ?? 0) > 0;
+  }
+
+  async ensureVolunteerProfile(userId: string, displayName: string): Promise<void> {
+    await this.query(
+      `INSERT INTO volunteer_profiles (user_id, display_name, status)
+       VALUES ($1, $2, 'active')
+       ON CONFLICT (user_id) DO NOTHING`,
+      [userId, displayName],
+    );
   }
 
   async insertSession(userId: string, digest: Buffer, expiresAt: Date): Promise<string> {

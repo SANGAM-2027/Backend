@@ -72,12 +72,94 @@ export interface MemoryInvitation {
   revokedAt: Date | null;
 }
 
+export interface MemoryQrCredential {
+  id: string;
+  participantId: string;
+  editionId: string;
+  wrappedKeyHex: string;
+  issuedAt: Date;
+  revokedAt: Date | null;
+}
+
+export interface MemoryMealService {
+  id: string;
+  editionId: string;
+  serviceKey: string;
+  mealPeriod: string;
+  serviceDate: string;
+  startsAt: Date | null;
+  endsAt: Date | null;
+  locationName: string | null;
+  status: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface MemoryStation {
+  id: string;
+  editionId: string;
+  mealServiceId: string | null;
+  stationCode: string;
+  displayName: string;
+  status: string;
+  createdAt: Date;
+}
+
+export interface MemoryVolunteerAssignment {
+  id: string;
+  volunteerId: string;
+  editionId: string;
+  assignmentType: string;
+  mealServiceId: string | null;
+  stationId: string | null;
+  startsAt: Date | null;
+  endsAt: Date | null;
+  assignedByUserId: string | null;
+  assignedAt: Date;
+  revokedAt: Date | null;
+}
+
+export interface MemoryEntitlement {
+  id: string;
+  mealServiceId: string;
+  participantId: string;
+  registrationId: string | null;
+  status: string;
+  issuedAt: Date;
+  issuedByUserId: string | null;
+}
+
+export interface MemoryRedemption {
+  id: string;
+  entitlementId: string;
+  scanAttemptId: string;
+  redeemedByUserId: string;
+  volunteerAssignmentId: string;
+  stationId: string;
+  redeemedAt: Date;
+}
+
+export interface MemoryScanAttempt {
+  id: string;
+  clientEventId: string;
+  volunteerAssignmentId: string | null;
+  scannerUserId: string;
+  credentialId: string | null;
+  participantId: string | null;
+  entryChannel: string;
+  purpose: string;
+  result: string;
+  presentedTokenDigestHex: string | null;
+  manualReferenceDigestHex: string | null;
+  receivedAt: Date;
+}
+
 export interface MemoryState {
   sports: string[];
   needTypes: string[];
   foodPreferenceTypes: string[];
   consentKeys: string[];
-  stations: { id: string; editionId: string }[];
+  stations: MemoryStation[];
   editions: MemoryEdition[];
   events: MemoryEvent[];
   participants: MemoryParticipant[];
@@ -90,7 +172,15 @@ export interface MemoryState {
   accessibilityRecords: { id: string; registrationId: string; category: string | null; needKeys: string[] }[];
   eventRegistrations: { registrationId: string; eventId: string; participantId: string }[];
   duplicateReviews: { registrationId: string; candidateParticipantId: string; reason: string }[];
-  foodEntitlements: { participantId: string }[];
+  foodEntitlements: MemoryEntitlement[];
+  foodRedemptions: MemoryRedemption[];
+  qrCredentials: MemoryQrCredential[];
+  accountLinks: { userId: string; participantId: string }[];
+  roleAssignments: { userId: string; roleKey: string; editionId: string | null }[];
+  mealServices: MemoryMealService[];
+  volunteerProfiles: { id: string; userId: string; displayName: string; status: string }[];
+  volunteerAssignments: MemoryVolunteerAssignment[];
+  scanAttempts: MemoryScanAttempt[];
   sangamIdCounters: Record<number, number>;
   invitations: MemoryInvitation[];
   idempotency: { scope: string; actorUserId: string | null; key: string; fingerprintHex: string; status: number; body: unknown }[];
@@ -124,6 +214,14 @@ function seededState(): MemoryState {
     eventRegistrations: [],
     duplicateReviews: [],
     foodEntitlements: [],
+    foodRedemptions: [],
+    qrCredentials: [],
+    accountLinks: [],
+    roleAssignments: [],
+    mealServices: [],
+    volunteerProfiles: [],
+    volunteerAssignments: [],
+    scanAttempts: [],
     sangamIdCounters: {},
     invitations: [],
     idempotency: [],
@@ -153,9 +251,131 @@ export class MemoryDatabase {
     return run;
   }
 
-  seedStation(editionId: string): string {
+  seedStation(editionId: string, mealServiceId: string | null = null): string {
     const id = randomUUID();
-    this.state.stations.push({ id, editionId });
+    this.state.stations.push({
+      id,
+      editionId,
+      mealServiceId,
+      stationCode: `S-${id.slice(0, 6)}`,
+      displayName: 'Counter',
+      status: 'active',
+      createdAt: new Date(),
+    });
+    return id;
+  }
+
+  /** Stands in for the participant_account_links row that Google sign-in writes. */
+  seedAccountLink(userId: string, participantId: string): void {
+    this.state.accountLinks.push({ userId, participantId });
+  }
+
+  seedEdition(startsAt: Date | null = new Date('2026-12-20T03:30:00Z')): string {
+    const id = randomUUID();
+    const now = new Date();
+    this.state.editions.push({
+      id,
+      editionKey: `e-${id.slice(0, 6)}`,
+      displayName: 'Sangam',
+      status: 'active',
+      timeZone: 'Asia/Kolkata',
+      registrationOpensAt: null,
+      registrationClosesAt: null,
+      startsAt,
+      endsAt: null,
+      version: 2,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return id;
+  }
+
+  /** One registration with one person and an eligibility row in the given state. */
+  seedRegistration(
+    editionId: string,
+    options: { eligibility?: string; registrationType?: string; sangamId?: string | null; displayName?: string } = {},
+  ): { registrationId: string; participantId: string; reference: string } {
+    const participantId = randomUUID();
+    const registrationId = randomUUID();
+    const reference = `SANGAM-${registrationId.slice(0, 8).toUpperCase()}`;
+    const sangamId = options.sangamId ?? null;
+    this.state.participants.push({
+      id: participantId,
+      sangamId,
+      sangamIdAssignedAt: sangamId ? new Date() : null,
+      status: 'active',
+      displayName: options.displayName ?? 'Athlete',
+      email: null,
+    });
+    this.state.registrations.push({
+      id: registrationId,
+      reference,
+      editionId,
+      participantId,
+      registrationType: options.registrationType ?? 'individual',
+      status: 'submitted',
+      applicantEmail: 'athlete@example.org',
+      submittedAt: new Date(),
+    });
+    const eligible = options.eligibility === 'eligible';
+    this.state.eligibility.push({
+      id: randomUUID(),
+      registrationId,
+      participantId,
+      status: options.eligibility ?? 'pending',
+      decidedByUserId: eligible ? 'admin' : null,
+      decidedAt: eligible ? new Date() : null,
+      reasonCode: null,
+    });
+    return { registrationId, participantId, reference };
+  }
+
+  seedMealService(editionId: string, status = 'open'): { mealServiceId: string; stationId: string } {
+    const mealServiceId = randomUUID();
+    const now = new Date();
+    this.state.mealServices.push({
+      id: mealServiceId,
+      editionId,
+      serviceKey: `lunch-${mealServiceId.slice(0, 6)}`,
+      mealPeriod: 'lunch',
+      serviceDate: '2026-12-20',
+      startsAt: null,
+      endsAt: null,
+      locationName: 'Hall A',
+      status,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return { mealServiceId, stationId: this.seedStation(editionId, mealServiceId) };
+  }
+
+  /** A volunteer profile whose user holds the volunteer role in the edition. */
+  seedVolunteer(userId: string, editionId: string): string {
+    const id = randomUUID();
+    this.state.volunteerProfiles.push({ id, userId, displayName: `${userId}@example.org`, status: 'active' });
+    this.state.roleAssignments.push({ userId, roleKey: 'volunteer', editionId });
+    return id;
+  }
+
+  seedAssignment(
+    volunteerId: string,
+    editionId: string,
+    scope: { mealServiceId: string; stationId: string } | null = null,
+  ): string {
+    const id = randomUUID();
+    this.state.volunteerAssignments.push({
+      id,
+      volunteerId,
+      editionId,
+      assignmentType: scope ? 'food_distribution' : 'identity_verify',
+      mealServiceId: scope?.mealServiceId ?? null,
+      stationId: scope?.stationId ?? null,
+      startsAt: null,
+      endsAt: null,
+      assignedByUserId: null,
+      assignedAt: new Date(),
+      revokedAt: null,
+    });
     return id;
   }
 

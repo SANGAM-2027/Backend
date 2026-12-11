@@ -34,10 +34,18 @@ describe('PgEligibilityUnitOfWork', () => {
     await expect(fakeQuery([]).unit.assignSangamId(PARTICIPANT, 'SGM-2026-0008')).rejects.toThrow('already has a Sangam ID');
   });
 
-  it('locks the decision and participant rows and never issues QR credentials or meals', async () => {
+  it('lists registrations with bound filters, a keyset cursor, and no contact fields', async () => {
+    const { calls, unit } = fakeQuery([]);
+    await unit.listRegistrations({ editionId: PARTICIPANT, eligibility: 'pending', registrationType: null, afterId: null, limit: 26 });
+    expect(calls[0]?.params).toEqual([PARTICIPANT, 'pending', null, null, 26]);
+    expect(calls[0]?.text).toContain('ORDER BY e.id');
+    expect(calls[0]?.text).not.toMatch(/applicant_email|phone|emergency|accessibility/);
+  });
+
+  it('locks the decision and participant rows and never provisions meals', async () => {
     const source = await readFile(new URL('./eligibility.repository.ts', import.meta.url), 'utf8');
     expect(source).toContain('FOR UPDATE OF e, p');
-    expect(source).not.toMatch(/food_entitlements|qr_credentials/);
+    expect(source).not.toMatch(/food_entitlements/);
     const sql = [...source.matchAll(/`([^`]*)`/g)].map((match) => match[1] ?? '').filter((text) => /\b(SELECT|INSERT|UPDATE)\b/.test(text));
     expect(sql.length).toBeGreaterThanOrEqual(4);
     for (const statement of sql) expect(statement).not.toContain('${');

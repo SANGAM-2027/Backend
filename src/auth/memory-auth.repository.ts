@@ -69,7 +69,14 @@ interface MemoryAudit {
   action: string;
 }
 
+/** Lets HTTP tests mirror rows that other in-memory repositories read. */
+export interface MemoryAuthHooks {
+  onVolunteerProfile?(row: { id: string; userId: string; displayName: string }): void;
+  onRoleAssigned?(row: { userId: string; roleKey: string; editionId: string | null }): void;
+}
+
 interface MemoryState {
+  volunteerProfiles: { id: string; userId: string; displayName: string }[];
   bootstrap: BootstrapRow;
   users: MemoryUser[];
   authenticators: { userId: string; issuer: string; subject: string; revoked: boolean }[];
@@ -91,7 +98,12 @@ const ROLE_IDS: Record<RoleKey, string> = {
 
 /** In-memory persistence for unit and HTTP tests. Production uses PgAuthRepository. */
 export class MemoryAuthRepository extends AuthRepository {
+  constructor(private readonly hooks: MemoryAuthHooks = {}) {
+    super();
+  }
+
   private state: MemoryState = {
+    volunteerProfiles: [],
     bootstrap: {
       bootstrapKey: 'sangam-initial',
       allowlistedGoogleSubject: BOOTSTRAP_SUBJECT_PLACEHOLDER,
@@ -111,7 +123,7 @@ export class MemoryAuthRepository extends AuthRepository {
   async transaction<T>(work: (unit: AuthUnitOfWork) => Promise<T>): Promise<T> {
     const snapshot = structuredClone(this.state);
     try {
-      return await work(new MemoryAuthUnit(this.state));
+      return await work(new MemoryAuthUnit(this.state, this.hooks));
     } catch (error) {
       this.state = snapshot;
       throw error;
@@ -218,10 +230,17 @@ export class MemoryAuthRepository extends AuthRepository {
   auditActions(): string[] {
     return this.state.audits.map((row) => row.action);
   }
+
+  volunteerProfileCount(): number {
+    return this.state.volunteerProfiles.length;
+  }
 }
 
 class MemoryAuthUnit implements AuthUnitOfWork {
-  constructor(private readonly state: MemoryState) {}
+  constructor(
+    private readonly state: MemoryState,
+    private readonly hooks: MemoryAuthHooks,
+  ) {}
 
   async lockBootstrap(key: string): Promise<BootstrapRow | null> {
     if (this.state.bootstrap.bootstrapKey !== key) return null;
@@ -287,6 +306,14 @@ class MemoryAuthUnit implements AuthUnitOfWork {
       editionId: input.editionId,
       revoked: false,
     });
+    this.hooks.onRoleAssigned?.({ userId: input.userId, roleKey, editionId: input.editionId });
+  }
+
+  async ensureVolunteerProfile(userId: string, displayName: string): Promise<void> {
+    if (this.state.volunteerProfiles.some((row) => row.userId === userId)) return;
+    const row = { id: randomUUID(), userId, displayName };
+    this.state.volunteerProfiles.push(row);
+    this.hooks.onVolunteerProfile?.(row);
   }
 
   async insertAudit(input: AuditInput): Promise<string> {

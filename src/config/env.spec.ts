@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { DEV_ID_TOKEN_SECRET, validateEnv } from './env.js';
+import { DEV_ID_TOKEN_SECRET, DEV_QR_SIGNING_SECRET, validateEnv } from './env.js';
+
+const PRODUCTION_QR_SECRET = 'production-qr-signing-secret-0123456789';
 
 describe('validateEnv', () => {
   it('applies defaults when variables are absent', () => {
@@ -16,7 +18,21 @@ describe('validateEnv', () => {
       SESSION_COOKIE_SECURE: false,
       INVITATION_TTL_SECONDS: 604_800,
       PUBLIC_REGISTRATION_ENABLED: true,
+      QR_SIGNING_SECRET: DEV_QR_SIGNING_SECRET,
     });
+  });
+
+  it('requires a non-default QR signing secret in production without echoing it', () => {
+    const production = {
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgres://localhost/sangam',
+      GOOGLE_CLIENT_ID: 'sangam.apps.googleusercontent.com',
+    };
+    expect(() => validateEnv(production)).toThrow(/QR_SIGNING_SECRET/);
+    expect(() => validateEnv({ ...production, QR_SIGNING_SECRET: DEV_QR_SIGNING_SECRET })).toThrow(/QR_SIGNING_SECRET/);
+    expect(validateEnv({ ...production, QR_SIGNING_SECRET: PRODUCTION_QR_SECRET }).QR_SIGNING_SECRET).toBe(PRODUCTION_QR_SECRET);
+    expect(() => validateEnv({ QR_SIGNING_SECRET: 'too-short-secret' })).toThrow(/QR_SIGNING_SECRET/);
+    expect(() => validateEnv({ QR_SIGNING_SECRET: 'too-short-secret' })).not.toThrow(/too-short-secret/);
   });
 
   it('keeps public registration closed in production unless enabled', () => {
@@ -24,6 +40,7 @@ describe('validateEnv', () => {
       NODE_ENV: 'production',
       DATABASE_URL: 'postgres://localhost/sangam',
       GOOGLE_CLIENT_ID: 'sangam.apps.googleusercontent.com',
+      QR_SIGNING_SECRET: PRODUCTION_QR_SECRET,
     };
     expect(validateEnv(production).PUBLIC_REGISTRATION_ENABLED).toBe(false);
     expect(validateEnv({ ...production, PUBLIC_REGISTRATION_ENABLED: 'true' }).PUBLIC_REGISTRATION_ENABLED).toBe(true);
@@ -73,6 +90,7 @@ describe('validateEnv', () => {
         NODE_ENV: 'production',
         DATABASE_URL: 'postgres://localhost/sangam',
         GOOGLE_CLIENT_ID: 'sangam.apps.googleusercontent.com',
+        QR_SIGNING_SECRET: PRODUCTION_QR_SECRET,
       }),
     ).not.toThrow();
   });
@@ -82,6 +100,7 @@ describe('validateEnv', () => {
       NODE_ENV: 'production',
       DATABASE_URL: 'postgres://localhost/sangam',
       GOOGLE_CLIENT_ID: 'sangam.apps.googleusercontent.com',
+      QR_SIGNING_SECRET: PRODUCTION_QR_SECRET,
     };
     expect(() => validateEnv({ ...production, AUTH_DEV_ID_TOKEN_SECRET: 'local-dev-secret-value' })).toThrow(
       /AUTH_DEV_ID_TOKEN_SECRET/,
@@ -112,6 +131,7 @@ describe('validateEnv', () => {
         NODE_ENV: 'production',
         DATABASE_URL: 'postgres://localhost/sangam',
         GOOGLE_CLIENT_ID: 'sangam.apps.googleusercontent.com',
+        QR_SIGNING_SECRET: PRODUCTION_QR_SECRET,
       }).SESSION_COOKIE_SECURE,
     ).toBe(true);
   });

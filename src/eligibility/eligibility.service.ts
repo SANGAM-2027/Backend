@@ -1,15 +1,24 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { actingRoleKey, hasEditionPermission, type Actor } from '../auth/edition-scope.js';
 import { ApiProblem, forbidden, unavailable } from '../http/api-problem.js';
+import { decodeCursor, paginate, type Page } from '../http/cursor.js';
 import { inTransaction } from '../http/persistence-errors.js';
 import { requestFingerprint } from '../idempotency/fingerprint.js';
 import { runIdempotent } from '../idempotency/idempotent.js';
+import { QrKeyring } from '../qr/qr-keyring.js';
 import { formatSangamId, yearInTimeZone } from '../registrations/identifiers.js';
-import type { EligibilityDecisionBody } from './eligibility.schemas.js';
-import { EligibilityRepository, type EligibilityRow, type EligibilityUnitOfWork } from './eligibility.repository.js';
+import type { EligibilityDecisionBody, RegistrationListQuery } from './eligibility.schemas.js';
+import {
+  EligibilityRepository,
+  type EligibilityRow,
+  type EligibilityUnitOfWork,
+  type RegistrationListRow,
+} from './eligibility.repository.js';
 
 /** Held only by system administrators; organizers and volunteers are refused. */
 export const ELIGIBILITY_PERMISSION = 'eligibility.decide';
+
+export type QrCredentialStatus = 'active' | 'not_issued';
 
 export interface EligibilityDecisionResponse {
   registrationId: string;
@@ -17,15 +26,58 @@ export interface EligibilityDecisionResponse {
   eligibility: string;
   sangamId: string | null;
   sangamIdAssignedAt: string | null;
-  qrCredentialStatus: 'not_issued';
+  qrCredentialStatus: QrCredentialStatus;
   decidedAt: string;
+}
+
+/** Identification fields only; contact, accessibility, and emergency data are never listed. */
+export interface RegistrationListItem {
+  registrationId: string;
+  registrationReference: string;
+  registrationType: string;
+  participantId: string;
+  displayName: string;
+  sangamId: string | null;
+  eligibility: string;
+  qrCredentialStatus: QrCredentialStatus;
+  submittedAt: string | null;
+  decidedAt: string | null;
 }
 
 @Injectable()
 export class EligibilityService {
   private readonly logger = new Logger(EligibilityService.name);
 
-  constructor(private readonly repository: EligibilityRepository) {}
+  constructor(
+    private readonly repository: EligibilityRepository,
+    private readonly keyring: QrKeyring,
+  ) {}
+
+  /** Lets the administrator find the registration and participant ids that a decision needs. */
+  async listRegistrations(input: {
+    actor: Actor;
+    editionId: string;
+    query: RegistrationListQuery;
+  }): Promise<{ data: RegistrationListItem[]; page: Page }> {
+    if (!hasEditionPermission(input.actor, ELIGIBILITY_PERMISSION, input.editionId)) throw forbidden();
+    const afterId = decodeCursor(input.query.cursor);
+    const rows = await inTransaction(() =>
+      this.repository.transaction(async (unit) => {
+        if (!(await unit.editionExists(input.editionId))) {
+          throw new ApiProblem(404, 'EDITION_NOT_FOUND', 'Edition not found', 'This edition was not found.');
+        }
+        return unit.listRegistrations({
+          editionId: input.editionId,
+          eligibility: input.query.eligibility ?? null,
+          registrationType: input.query.registrationType ?? null,
+          afterId,
+          limit: input.query.limit + 1,
+        });
+      }),
+    );
+    const { items, page } = paginate(rows, input.query.limit, (row) => row.eligibilityId);
+    return { data: items.map(toListItem), page };
+  }
 
   /**
    * Records one person's eligibility on one registration. The first `eligible` decision for a
@@ -108,6 +160,18 @@ export class EligibilityService {
       assignedAt = assigned.assignedAt;
     }
 
+    let credential = await unit.qrCredentials.findActive(row.participantId, row.editionId);
+    const issueCredential = input.body.decision === 'eligible' && credential === null;
+    if (issueCredential) {
+      // The participant row is locked, so no other decision can issue for this person concurrently.
+      credential = await unit.qrCredentials.insert({
+        participantId: row.participantId,
+        editionId: row.editionId,
+        wrappedKey: this.keyring.newWrappedKey(),
+      });
+      if (!credential) throw new Error('QR credential insert conflicted under the participant lock.');
+    }
+
     await unit.audit.insert({
       actorUserId: input.actor.userId,
       actorRoleKey: actingRoleKey(input.actor, ELIGIBILITY_PERMISSION),
@@ -121,6 +185,7 @@ export class EligibilityService {
         toStatus: input.body.decision,
         reasonCode: input.body.reasonCode ?? null,
         sangamIdAssigned: assignNow,
+        qrCredentialIssued: issueCredential,
       },
     });
 
@@ -131,7 +196,7 @@ export class EligibilityService {
         eligibility: input.body.decision,
         sangamId,
         sangamIdAssignedAt: assignedAt ? assignedAt.toISOString() : null,
-        qrCredentialStatus: 'not_issued',
+        qrCredentialStatus: credential ? 'active' : 'not_issued',
         decidedAt: decidedAt.toISOString(),
       },
     };
@@ -153,6 +218,21 @@ export class EligibilityService {
       throw unavailable('Eligibility decisions are temporarily unavailable.', false);
     }
   }
+}
+
+function toListItem(row: RegistrationListRow): RegistrationListItem {
+  return {
+    registrationId: row.registrationId,
+    registrationReference: row.registrationReference,
+    registrationType: row.registrationType,
+    participantId: row.participantId,
+    displayName: row.displayName,
+    sangamId: row.sangamId,
+    eligibility: row.eligibility,
+    qrCredentialStatus: row.hasActiveCredential ? 'active' : 'not_issued',
+    submittedAt: row.submittedAt ? row.submittedAt.toISOString() : null,
+    decidedAt: row.decidedAt ? row.decidedAt.toISOString() : null,
+  };
 }
 
 function isUniqueViolation(error: unknown): boolean {

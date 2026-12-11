@@ -185,6 +185,10 @@ export class AuthService {
         if (!accepted) {
           throw new ApiProblem(409, 'CONFLICT', 'Invitation already used', 'This invitation cannot be used.');
         }
+        if (invitation.roleKey === 'volunteer') {
+          // The staff label organizers see; it is not a participant profile.
+          await unit.ensureVolunteerProfile(userId, invitation.emailNormalized);
+        }
         await unit.insertAudit({
           actorUserId: userId,
           actorRoleKey: invitation.roleKey,

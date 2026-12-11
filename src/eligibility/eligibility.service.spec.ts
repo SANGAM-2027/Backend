@@ -3,9 +3,11 @@ import { describe, expect, it } from 'vitest';
 import type { Actor } from '../auth/edition-scope.js';
 import { permissionsFor, type RoleKey } from '../auth/role-catalog.js';
 import type { MemoryDatabase } from '../database/memory-database.js';
+import { DEV_QR_SIGNING_SECRET } from '../config/env.js';
 import { ApiProblem } from '../http/api-problem.js';
+import { QrKeyring } from '../qr/qr-keyring.js';
 import { SANGAM_ID_PATTERN } from '../registrations/identifiers.js';
-import { eligibilityDecisionBodySchema } from './eligibility.schemas.js';
+import { eligibilityDecisionBodySchema, registrationListQuerySchema } from './eligibility.schemas.js';
 import { EligibilityService } from './eligibility.service.js';
 import { MemoryEligibilityRepository } from './memory-eligibility.repository.js';
 
@@ -67,10 +69,12 @@ function seedRegistration(database: MemoryDatabase, editionId: string): { regist
   return { registrationId, participantId };
 }
 
+const keyring = QrKeyring.forSecret(DEV_QR_SIGNING_SECRET);
+
 function setup() {
   const repository = new MemoryEligibilityRepository();
   const editionId = seedEdition(repository.database);
-  const service = new EligibilityService(repository);
+  const service = new EligibilityService(repository, keyring);
   return { repository, service, editionId, database: repository.database };
 }
 
@@ -92,18 +96,54 @@ describe('EligibilityService.decide', () => {
     const ids: (string | null)[] = [];
     for (const [index, target] of [targets[2]!, targets[0]!, targets[1]!].entries()) {
       const result = await service.decide({ actor: admin, ...target, body: approve, idempotencyKey: `k${index}`, requestId: 'r' });
-      expect(result.data).toMatchObject({ ...target, eligibility: 'eligible', qrCredentialStatus: 'not_issued' });
+      expect(result.data).toMatchObject({ ...target, eligibility: 'eligible', qrCredentialStatus: 'active' });
       ids.push(result.data.sangamId);
     }
     expect(ids).toEqual(['SGM-2026-0001', 'SGM-2026-0002', 'SGM-2026-0003']);
     for (const id of ids) expect(id).toMatch(SANGAM_ID_PATTERN);
     expect(database.state.sangamIdCounters).toEqual({ 2026: 3 });
     expect(database.state.foodEntitlements).toHaveLength(0);
+    expect(database.state.qrCredentials).toHaveLength(3);
     expect(database.state.audits.at(-1)).toMatchObject({
       action: 'eligibility.decided',
       actorRoleKey: 'system_administrator',
-      changeSummary: { fromStatus: 'pending', toStatus: 'eligible', sangamIdAssigned: true },
+      changeSummary: { fromStatus: 'pending', toStatus: 'eligible', sangamIdAssigned: true, qrCredentialIssued: true },
     });
+  });
+
+  it('issues one QR credential per participant and edition and none for denials', async () => {
+    const { service, database, editionId } = setup();
+    const target = seedRegistration(database, editionId);
+    const denied = seedRegistration(database, editionId);
+    const deny = eligibilityDecisionBodySchema.parse({ decision: 'denied', expectedStatus: 'pending' });
+
+    const refused = await service.decide({ actor: admin, ...denied, body: deny, idempotencyKey: 'd', requestId: 'r' });
+    expect(refused.data.qrCredentialStatus).toBe('not_issued');
+
+    await service.decide({ actor: admin, ...target, body: approve, idempotencyKey: 'k1', requestId: 'r' });
+    const reDenied = await service.decide({
+      actor: admin,
+      ...target,
+      body: eligibilityDecisionBodySchema.parse({ decision: 'denied', expectedStatus: 'eligible' }),
+      idempotencyKey: 'k2',
+      requestId: 'r',
+    });
+    // The credential survives a denial, but scanners and the QR page check eligibility first.
+    expect(reDenied.data.qrCredentialStatus).toBe('active');
+    const again = await service.decide({
+      actor: admin,
+      ...target,
+      body: eligibilityDecisionBodySchema.parse({ decision: 'eligible', expectedStatus: 'denied' }),
+      idempotencyKey: 'k3',
+      requestId: 'r',
+    });
+    expect(again.data.qrCredentialStatus).toBe('active');
+    expect(database.state.qrCredentials.map((row) => row.participantId)).toEqual([target.participantId]);
+    expect(database.state.audits.at(-1)?.changeSummary).toMatchObject({ qrCredentialIssued: false });
+
+    const wrapped = Buffer.from(database.state.qrCredentials[0]!.wrappedKeyHex, 'hex');
+    const token = keyring.token(database.state.qrCredentials[0]!.id, wrapped);
+    expect(keyring.check(keyring.parse(token)!, wrapped)).toBe('valid');
   });
 
   it('does not consume a number for denials, replays, or failed decisions', async () => {
@@ -238,10 +278,71 @@ describe('EligibilityService.decide', () => {
   it('uses the decision year when the edition has no start date', async () => {
     const repository = new MemoryEligibilityRepository();
     const editionId = seedEdition(repository.database, null);
-    const service = new EligibilityService(repository);
+    const service = new EligibilityService(repository, keyring);
     const result = await service.decide({ actor: admin, ...seedRegistration(repository.database, editionId), body: approve, idempotencyKey: 'k', requestId: 'r' });
     const year = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', year: 'numeric' }).format(new Date());
     expect(result.data.sangamId).toBe(`SGM-${year}-0001`);
+  });
+});
+
+describe('EligibilityService.listRegistrations', () => {
+  const query = (input: Record<string, unknown> = {}) => registrationListQuerySchema.parse(input);
+
+  it('lists pending and eligible rows with ids, Sangam IDs, and QR status, filtered and paged', async () => {
+    const { service, database, editionId } = setup();
+    const targets = [seedRegistration(database, editionId), seedRegistration(database, editionId), seedRegistration(database, editionId)];
+    const otherEdition = seedEdition(database);
+    seedRegistration(database, otherEdition);
+    const approved = await service.decide({ actor: admin, ...targets[0]!, body: approve, idempotencyKey: 'k', requestId: 'r' });
+
+    const all = await service.listRegistrations({ actor: admin, editionId, query: query() });
+    expect(all.data).toHaveLength(3);
+    expect(all.page).toEqual({ limit: 25, nextCursor: null, hasMore: false });
+    const eligible = await service.listRegistrations({ actor: admin, editionId, query: query({ eligibility: 'eligible' }) });
+    expect(eligible.data).toEqual([
+      expect.objectContaining({
+        ...targets[0],
+        sangamId: approved.data.sangamId,
+        eligibility: 'eligible',
+        qrCredentialStatus: 'active',
+      }),
+    ]);
+    const pending = await service.listRegistrations({ actor: admin, editionId, query: query({ eligibility: 'pending' }) });
+    expect(pending.data.map((row) => row.participantId).sort()).toEqual([targets[1]!.participantId, targets[2]!.participantId].sort());
+    expect(pending.data.every((row) => row.sangamId === null && row.qrCredentialStatus === 'not_issued')).toBe(true);
+    expect(Object.keys(pending.data[0]!)).not.toContain('applicantEmail');
+
+    const first = await service.listRegistrations({ actor: admin, editionId, query: query({ limit: '2' }) });
+    expect(first.page.hasMore).toBe(true);
+    const second = await service.listRegistrations({ actor: admin, editionId, query: query({ limit: '2', cursor: first.page.nextCursor }) });
+    expect(second.page).toMatchObject({ hasMore: false, nextCursor: null });
+    expect([...first.data, ...second.data].map((row) => row.participantId).sort()).toEqual(
+      targets.map((target) => target.participantId).sort(),
+    );
+  });
+
+  it('refuses non-administrators, unknown editions, and bad cursors', async () => {
+    const { service, editionId } = setup();
+    for (const caller of [
+      actor('organizer', [{ key: 'organizer', editionId }]),
+      actor('volunteer', [{ key: 'volunteer', editionId }]),
+    ]) {
+      expect(await problem(service.listRegistrations({ actor: caller, editionId, query: query() }))).toMatchObject({ status: 403 });
+    }
+    expect(await problem(service.listRegistrations({ actor: admin, editionId: randomUUID(), query: query() }))).toMatchObject({
+      status: 404,
+      code: 'EDITION_NOT_FOUND',
+    });
+    expect(await problem(service.listRegistrations({ actor: admin, editionId, query: query({ cursor: 'bm90LWEtdXVpZA' }) }))).toMatchObject({
+      status: 400,
+    });
+  });
+
+  it('rejects unknown query fields', () => {
+    const result = registrationListQuerySchema.safeParse({ email: 'a@example.org' });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.code).toBe('unrecognized_keys');
+    expect(registrationListQuerySchema.safeParse({ limit: '101' }).success).toBe(false);
   });
 });
 

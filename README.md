@@ -44,7 +44,7 @@ Migration `0004` adds the Sangam ID counter and the administrator-only `eligibil
 
 ## Database integration test
 
-`npm run test:db` runs every Phase 4A repository against the PostgreSQL in `Backend/.env` (it is skipped when `DATABASE_URL` is unset). All writes, including migration `0004` when it is not applied yet, run in transactions that are rolled back, and the test checks the row counts afterwards. The cross-connection counter test runs only once `0004` has been applied.
+`npm run test:db` runs every Phase 4A and 4B repository (eligibility listing, QR credentials, meal services, entitlements, volunteers, scanner) against the PostgreSQL in `Backend/.env` (it is skipped when `DATABASE_URL` is unset). All writes, including migration `0004` when it is not applied yet, run in transactions that are rolled back, and the test checks the row counts afterwards. The cross-connection counter test runs only once `0004` has been applied.
 
 ## Environment
 

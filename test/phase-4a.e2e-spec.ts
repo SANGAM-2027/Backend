@@ -406,7 +406,7 @@ describe('Phase 4A HTTP: editions, registration, invitations, eligibility', () =
         .set('Idempotency-Key', idem(`decide-${index + 1}`))
         .send(approve)
         .expect(200);
-      expect(decided.body.data).toMatchObject({ ...target, eligibility: 'eligible', qrCredentialStatus: 'not_issued' });
+      expect(decided.body.data).toMatchObject({ ...target, eligibility: 'eligible', qrCredentialStatus: 'active' });
       expect(decided.body.data.sangamId).toMatch(SANGAM_ID_PATTERN);
       ids.push(decided.body.data.sangamId);
     }

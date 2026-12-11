@@ -13,8 +13,14 @@ import { EVENT_CATALOG } from '../src/editions/event-catalog.js';
 import { PgEligibilityUnitOfWork } from '../src/eligibility/eligibility.repository.js';
 import { PgIdempotencyStore } from '../src/idempotency/idempotency.store.js';
 import { PgInvitationsUnitOfWork } from '../src/invitations/invitations.repository.js';
+import { PgMealsUnitOfWork } from '../src/meals/meals.repository.js';
+import { scanDigest } from '../src/qr/qr-codes.js';
+import { QrKeyring } from '../src/qr/qr-keyring.js';
+import { PgQrUnitOfWork } from '../src/qr/qr.repository.js';
 import { formatSangamId, generateRegistrationReference, SANGAM_ID_PATTERN } from '../src/registrations/identifiers.js';
 import { PgRegistrationsUnitOfWork } from '../src/registrations/registrations.repository.js';
+import { PgScannerUnitOfWork } from '../src/scanner/scanner.repository.js';
+import { PgVolunteersUnitOfWork } from '../src/volunteers/volunteers.repository.js';
 
 /**
  * Runs the Phase 4A repositories against the PostgreSQL in Backend/.env. Everything, including
@@ -40,6 +46,14 @@ const PHASE_TABLES = [
   'idempotency_records',
   'audit_logs',
   'food_entitlements',
+  'participant_qr_credentials',
+  'participant_account_links',
+  'meal_services',
+  'service_stations',
+  'volunteer_profiles',
+  'volunteer_assignments',
+  'scan_attempts',
+  'food_redemptions',
 ];
 
 function connect(): pg.Client {
@@ -304,6 +318,272 @@ describe.skipIf(!DATABASE_URL)('Phase 4A repositories on PostgreSQL', () => {
       const other = await registrations.insertParticipant({ displayName: 'Dup', email: `dup-${suffix}@example.org`, phone: '9876543210', city: 'Pune', gender: null });
       await expect(eligibility.assignSangamId(other, assigned[0]!)).rejects.toMatchObject({ code: '23505' });
       await client.query('ROLLBACK TO SAVEPOINT duplicate_id');
+    } finally {
+      await client.query('ROLLBACK');
+    }
+  });
+
+  it('issues QR credentials and meals only to eligible participants and redeems once, then rolls back', async () => {
+    const query = queryOf(client);
+    const keyring = QrKeyring.forSecret('db-spec-qr-signing-secret-0123456789abcdef');
+    await client.query('BEGIN');
+    try {
+      await client.query("SET LOCAL statement_timeout = '30s'");
+      await ensureMigration0004(client);
+      const suffix = randomUUID().slice(0, 8);
+      const auth = new PgAuthUnitOfWork(query);
+      const adminId = await auth.insertUser(`db4b-admin-${suffix}@example.org`);
+      const organizerId = await auth.insertUser(`db4b-lead-${suffix}@example.org`);
+      const volunteerUserId = await auth.insertUser(`db4b-scan-${suffix}@example.org`);
+
+      const editions = new PgEditionsUnitOfWork(query);
+      const edition = (await editions.insertEdition({
+        editionKey: `db4b-${suffix}`,
+        displayName: 'DB 4B edition',
+        timeZone: 'Asia/Kolkata',
+        startsAt: new Date('2026-12-20T03:30:00Z'),
+        endsAt: null,
+      }))!;
+      const volunteerRole = (await auth.findRoleId('volunteer'))!;
+      await auth.assignRole({ userId: volunteerUserId, roleId: volunteerRole, editionId: edition.id, assignedByUserId: organizerId, reason: 'db-spec' });
+      await auth.ensureVolunteerProfile(volunteerUserId, `db4b-scan-${suffix}@example.org`);
+      await auth.ensureVolunteerProfile(volunteerUserId, 'second call keeps the first row');
+
+      const registrations = new PgRegistrationsUnitOfWork(query);
+      const person = async (name: string, registrationType = 'individual') => {
+        const email = `db4b-${name}-${suffix}@example.org`;
+        const participantId = await registrations.insertParticipant({ displayName: name, email, phone: '9876543210', city: 'Pune', gender: null });
+        const reference = generateRegistrationReference();
+        const registrationId = (await registrations.insertRegistration({
+          reference,
+          editionId: edition.id,
+          participantId,
+          registrationType,
+          fullName: name,
+          email,
+          phone: '9876543210',
+          city: 'Pune',
+          age: 19,
+          gender: null,
+          institution: 'School',
+          payloadVersion: 'website-v1',
+        }))!;
+        await registrations.insertPendingEligibility(registrationId, participantId);
+        return { participantId, registrationId, reference, email };
+      };
+      const eligible = await person('eligible');
+      const pending = await person('pending');
+      const official = await person('official', 'official');
+
+      // Eligibility decision issues the credential in the same unit.
+      const eligibility = new PgEligibilityUnitOfWork(query);
+      let sangamId = '';
+      for (const target of [eligible, official]) {
+        const row = (await eligibility.lockEligibility(target.registrationId, target.participantId))!;
+        await eligibility.recordDecision(row.id, { status: 'eligible', decidedByUserId: adminId, reasonCode: null });
+        const assigned = await eligibility.assignSangamId(target.participantId, formatSangamId(2026, await eligibility.nextSangamIdNumber(2026)));
+        if (target === eligible) sangamId = assigned.sangamId;
+      }
+      const credential = await eligibility.qrCredentials.insert({ participantId: eligible.participantId, editionId: edition.id, wrappedKey: keyring.newWrappedKey() });
+      expect(credential?.id).toEqual(expect.any(String));
+      expect(
+        await eligibility.qrCredentials.insert({ participantId: eligible.participantId, editionId: edition.id, wrappedKey: keyring.newWrappedKey() }),
+      ).toBeNull();
+      expect(await eligibility.qrCredentials.findActive(eligible.participantId, edition.id)).toEqual(credential);
+
+      const listed = await eligibility.listRegistrations({ editionId: edition.id, eligibility: null, registrationType: null, afterId: null, limit: 10 });
+      expect(listed).toHaveLength(3);
+      expect(listed.find((row) => row.participantId === eligible.participantId)).toMatchObject({
+        sangamId,
+        eligibility: 'eligible',
+        hasActiveCredential: true,
+        registrationReference: eligible.reference,
+      });
+      expect(
+        (await eligibility.listRegistrations({ editionId: edition.id, eligibility: 'pending', registrationType: null, afterId: null, limit: 10 })).map(
+          (row) => row.participantId,
+        ),
+      ).toEqual([pending.participantId]);
+      expect(
+        (await eligibility.listRegistrations({ editionId: edition.id, eligibility: null, registrationType: 'official', afterId: null, limit: 10 })).map(
+          (row) => row.participantId,
+        ),
+      ).toEqual([official.participantId]);
+      const firstPage = await eligibility.listRegistrations({ editionId: edition.id, eligibility: null, registrationType: null, afterId: null, limit: 2 });
+      const nextPage = await eligibility.listRegistrations({
+        editionId: edition.id,
+        eligibility: null,
+        registrationType: null,
+        afterId: firstPage[1]!.eligibilityId,
+        limit: 2,
+      });
+      expect([...firstPage, ...nextPage].map((row) => row.eligibilityId)).toEqual(listed.map((row) => row.eligibilityId));
+
+      // Backfill finds the eligible official without a credential, never the pending athlete.
+      const qr = new PgQrUnitOfWork(query);
+      expect(await qr.lockEligibleWithoutCredential(edition.id)).toEqual([official.participantId]);
+      const athleteUserId = await auth.insertUser(eligible.email);
+      expect(await auth.linkParticipantsByEmail(athleteUserId, eligible.email)).toBe(1);
+      expect(await qr.linkedParticipantIds(athleteUserId)).toEqual([eligible.participantId]);
+      const [display] = await qr.listActiveCredentials(eligible.participantId);
+      expect(display).toMatchObject({ id: credential!.id, editionId: edition.id, eligible: true });
+      // The stored wrapped key round-trips through BYTEA and signs the same static token every time.
+      const token = keyring.token(display!.id, display!.wrappedKey);
+      expect(token).toMatch(new RegExp(`^v1\\.${display!.id}\\.[A-Za-z0-9_-]{43}$`));
+      expect(keyring.token(display!.id, (await qr.listActiveCredentials(eligible.participantId))[0]!.wrappedKey)).toBe(token);
+      expect(keyring.check(keyring.parse(token)!, display!.wrappedKey)).toBe('valid');
+      expect(keyring.check(keyring.parse(token)!, keyring.newWrappedKey())).toBe('invalid');
+
+      // Meal service, station, lifecycle trigger, and entitlement issuance.
+      const meals = new PgMealsUnitOfWork(query);
+      const created = await meals.insertMealService({
+        editionId: edition.id,
+        serviceKey: 'lunch-1',
+        mealPeriod: 'lunch',
+        serviceDate: '2026-12-20',
+        startsAt: null,
+        endsAt: null,
+        locationName: 'Hall A',
+      });
+      if (!('row' in created)) throw new Error('meal service was not created');
+      expect(created.row).toMatchObject({ serviceDate: '2026-12-20', status: 'draft' });
+      const base = { editionId: edition.id, startsAt: null, endsAt: null, locationName: null };
+      expect(await meals.insertMealService({ ...base, serviceKey: 'lunch-1', mealPeriod: 'dinner', serviceDate: '2026-12-21' })).toEqual({ conflict: 'service_key' });
+      expect(await meals.insertMealService({ ...base, serviceKey: 'lunch-2', mealPeriod: 'lunch', serviceDate: '2026-12-20' })).toEqual({ conflict: 'period' });
+      const station = (await meals.insertStation(created.row.id, 'A-1', 'Counter A'))!;
+      expect(await meals.insertStation(created.row.id, 'A-1', 'Again')).toBeNull();
+
+      const issued = await meals.issueEntitlements({
+        mealServiceId: created.row.id,
+        editionId: edition.id,
+        issuedByUserId: organizerId,
+        requested: [eligible, pending].map((row) => ({ participantId: row.participantId, registrationId: null })).concat([
+          { participantId: volunteerUserId, registrationId: null },
+          { participantId: organizerId, registrationId: null },
+        ]),
+        registrationTypes: null,
+      });
+      expect(issued).toEqual([{ participantId: eligible.participantId, entitlementId: expect.any(String) }]);
+      const byRule = await meals.issueEntitlements({
+        mealServiceId: created.row.id,
+        editionId: edition.id,
+        issuedByUserId: organizerId,
+        requested: null,
+        registrationTypes: null,
+      });
+      expect(byRule.find((row) => row.participantId === eligible.participantId)?.entitlementId).toBeNull();
+      expect(byRule.find((row) => row.participantId === official.participantId)?.entitlementId).toEqual(expect.any(String));
+      expect(byRule.map((row) => row.participantId)).not.toContain(pending.participantId);
+      const holders = await client.query<{ participant_id: string }>('SELECT participant_id FROM food_entitlements WHERE meal_service_id = $1', [created.row.id]);
+      expect(holders.rows.map((row) => row.participant_id).sort()).toEqual([eligible.participantId, official.participantId].sort());
+
+      expect((await meals.updateMealServiceStatus(created.row.id, 'open')).status).toBe('open');
+      await client.query('SAVEPOINT lifecycle');
+      await expect(meals.updateMealServiceStatus(created.row.id, 'draft')).rejects.toMatchObject({ code: '23514' });
+      await client.query('ROLLBACK TO SAVEPOINT lifecycle');
+
+      // Volunteer assignment.
+      const volunteers = new PgVolunteersUnitOfWork(query);
+      const profile = (await volunteers.findVolunteerInEdition((await volunteers.findProfileIdByUser(volunteerUserId))!, edition.id))!;
+      expect(profile).toMatchObject({ userId: volunteerUserId, displayName: `db4b-scan-${suffix}@example.org`, status: 'active' });
+      const assignmentInput = {
+        volunteerId: profile.id,
+        editionId: edition.id,
+        assignmentType: 'food_distribution',
+        mealServiceId: created.row.id,
+        stationId: station.id,
+        startsAt: null,
+        endsAt: null,
+        assignedByUserId: organizerId,
+      };
+      expect(await volunteers.hasActiveDuplicate(assignmentInput)).toBe(false);
+      const assignment = await volunteers.insertAssignment(assignmentInput);
+      expect(await volunteers.hasActiveDuplicate(assignmentInput)).toBe(true);
+      expect(await volunteers.listVolunteers(edition.id, null, 10)).toEqual([
+        { id: profile.id, displayName: profile.displayName, status: 'active', activeAssignmentCount: 1 },
+      ]);
+      expect((await volunteers.listOwnAssignments(profile.id, null, null, 10))[0]).toMatchObject({
+        id: assignment.id,
+        mealService: { id: created.row.id, mealPeriod: 'lunch', serviceDate: '2026-12-20', status: 'open' },
+        station: { id: station.id, displayName: 'Counter A' },
+      });
+
+      // Scanner: resolve, lock, record, redeem, and refuse a second redemption.
+      const scanner = new PgScannerUnitOfWork(query);
+      expect(await scanner.findVolunteerProfileId(volunteerUserId)).toBe(profile.id);
+      expect(await scanner.listActiveAssignments(profile.id, 'food_distribution')).toEqual([
+        { id: assignment.id, editionId: edition.id, mealServiceId: created.row.id, stationId: station.id },
+      ]);
+      expect(await scanner.listActiveAssignments(profile.id, 'identity_verify')).toEqual([]);
+      expect(await scanner.findCredential(credential!.id)).toMatchObject({ participantId: eligible.participantId, revoked: false });
+      expect(await scanner.resolveManualReference(sangamId, edition.id)).toBe(eligible.participantId);
+      expect(await scanner.resolveManualReference(pending.reference, edition.id)).toBe(pending.participantId);
+      expect(await scanner.resolveManualReference('SGM-2026-9999', edition.id)).toBeNull();
+      expect(await scanner.isEligible(eligible.participantId, edition.id)).toBe(true);
+      expect(await scanner.isEligible(pending.participantId, edition.id)).toBe(false);
+      expect(await scanner.lockActiveEntitlement(created.row.id, pending.participantId)).toBeNull();
+      const entitlementId = (await scanner.lockActiveEntitlement(created.row.id, eligible.participantId))!;
+      expect(await scanner.findRedemption(entitlementId)).toBeNull();
+
+      const clientEventId = randomUUID();
+      const attempt = await scanner.insertScanAttempt({
+        clientEventId,
+        volunteerAssignmentId: assignment.id,
+        scannerUserId: volunteerUserId,
+        credentialId: credential!.id,
+        participantId: eligible.participantId,
+        entryChannel: 'qr',
+        purpose: 'food_redemption',
+        result: 'redeemed',
+        presentedTokenDigest: scanDigest(token),
+        manualReferenceDigest: null,
+        clientScannedAt: new Date(),
+        requestFingerprint: Buffer.alloc(32, 7),
+        failureCode: null,
+      });
+      const redemption = await scanner.insertRedemption({
+        entitlementId,
+        scanAttemptId: attempt.id,
+        redeemedByUserId: volunteerUserId,
+        volunteerAssignmentId: assignment.id,
+        stationId: station.id,
+        idempotencyKey: clientEventId,
+      });
+      expect(await scanner.findRedemption(entitlementId)).toMatchObject({ id: redemption.id, redeemedByUserId: volunteerUserId, stationName: 'Counter A' });
+      const stored = await client.query<{ presented_token_digest: Buffer }>('SELECT presented_token_digest FROM scan_attempts WHERE id = $1', [attempt.id]);
+      expect(stored.rows[0]!.presented_token_digest.equals(scanDigest(token))).toBe(true);
+
+      await client.query('SAVEPOINT duplicate_redemption');
+      await expect(
+        scanner.insertRedemption({
+          entitlementId,
+          scanAttemptId: attempt.id,
+          redeemedByUserId: volunteerUserId,
+          volunteerAssignmentId: assignment.id,
+          stationId: station.id,
+          idempotencyKey: randomUUID(),
+        }),
+      ).rejects.toMatchObject({ code: '23505' });
+      await client.query('ROLLBACK TO SAVEPOINT duplicate_redemption');
+      await client.query('SAVEPOINT duplicate_event');
+      await expect(
+        scanner.insertScanAttempt({
+          clientEventId,
+          volunteerAssignmentId: null,
+          scannerUserId: volunteerUserId,
+          credentialId: null,
+          participantId: null,
+          entryChannel: 'manual',
+          purpose: 'identity_verify',
+          result: 'denied',
+          presentedTokenDigest: null,
+          manualReferenceDigest: scanDigest(sangamId),
+          clientScannedAt: new Date(),
+          requestFingerprint: Buffer.alloc(32, 8),
+          failureCode: 'ASSIGNMENT_REQUIRED',
+        }),
+      ).rejects.toMatchObject({ code: '23505' });
+      await client.query('ROLLBACK TO SAVEPOINT duplicate_event');
     } finally {
       await client.query('ROLLBACK');
     }

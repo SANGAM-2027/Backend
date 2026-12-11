@@ -3,6 +3,9 @@ import { z } from 'zod';
 /** Local-only HMAC secret. Production rejects any use of the dev ID-token verifier. */
 export const DEV_ID_TOKEN_SECRET = 'sangam-dev-id-token-secret';
 
+/** Local and test key-wrapping secret for QR signing keys. Production must set its own. */
+export const DEV_QR_SIGNING_SECRET = 'sangam-dev-qr-signing-secret-local-only';
+
 /** Seed value in system_bootstrap_state. It is not a Google account. */
 export const BOOTSTRAP_SUBJECT_PLACEHOLDER = 'pending-out-of-band-provisioning';
 
@@ -34,6 +37,7 @@ export const envSchema = z
       emptyToUndefined,
       z.enum(['true', 'false']).optional(),
     ),
+    QR_SIGNING_SECRET: optionalText(200, 32),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production' && !env.DATABASE_URL) {
@@ -64,6 +68,13 @@ export const envSchema = z
         message: 'SESSION_COOKIE_SECURE must not be false when NODE_ENV=production.',
       });
     }
+    if (env.NODE_ENV === 'production' && (!env.QR_SIGNING_SECRET || env.QR_SIGNING_SECRET === DEV_QR_SIGNING_SECRET)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['QR_SIGNING_SECRET'],
+        message: 'QR_SIGNING_SECRET must be set to a non-default value when NODE_ENV=production.',
+      });
+    }
     if (env.BOOTSTRAP_ALLOWLISTED_GOOGLE_SUBJECT === BOOTSTRAP_SUBJECT_PLACEHOLDER) {
       ctx.addIssue({
         code: 'custom',
@@ -92,6 +103,7 @@ export const envSchema = z
     PUBLIC_REGISTRATION_ENABLED: env.PUBLIC_REGISTRATION_ENABLED
       ? env.PUBLIC_REGISTRATION_ENABLED === 'true'
       : env.NODE_ENV !== 'production',
+    QR_SIGNING_SECRET: env.QR_SIGNING_SECRET ?? DEV_QR_SIGNING_SECRET,
   }));
 
 export type Env = z.infer<typeof envSchema>;

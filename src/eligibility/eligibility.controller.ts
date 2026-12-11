@@ -1,4 +1,4 @@
-import { Body, Controller, Header, HttpCode, Param, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { RequirePermissions } from '../auth/auth.decorators.js';
 import { AuthGuard, CsrfGuard, PermissionsGuard } from '../auth/auth.guard.js';
 import {
@@ -11,8 +11,12 @@ import { ZodBodyPipe } from '../http/zod-body.pipe.js';
 import {
   eligibilityDecisionBodySchema,
   eligibilityParamsSchema,
+  registrationListParamsSchema,
+  registrationListQuerySchema,
   type EligibilityDecisionBody,
   type EligibilityParams,
+  type RegistrationListParams,
+  type RegistrationListQuery,
 } from './eligibility.schemas.js';
 import { ELIGIBILITY_PERMISSION, EligibilityService } from './eligibility.service.js';
 
@@ -40,5 +44,23 @@ export class EligibilityController {
       idempotencyKey,
       requestId: requestIdOf(request),
     });
+  }
+}
+
+/** Administrator worklist for eligibility decisions; organizers use their own review routes. */
+@Controller('api/v1/organizer/editions')
+export class EligibilityListController {
+  constructor(private readonly eligibility: EligibilityService) {}
+
+  @Get(':editionId/registrations')
+  @Header('Cache-Control', 'no-store')
+  @UseGuards(AuthGuard, PermissionsGuard)
+  @RequirePermissions(ELIGIBILITY_PERMISSION)
+  async list(
+    @Param(new ZodBodyPipe(registrationListParamsSchema)) params: RegistrationListParams,
+    @Query(new ZodBodyPipe(registrationListQuerySchema)) query: RegistrationListQuery,
+    @Req() request: ContextRequest,
+  ) {
+    return this.eligibility.listRegistrations({ actor: requireAuthContext(request), editionId: params.editionId, query });
   }
 }

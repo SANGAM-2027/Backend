@@ -6,10 +6,13 @@ import {
   type MemoryState,
 } from '../database/memory-database.js';
 import type { IdempotencyStore } from '../idempotency/idempotency.store.js';
+import { MemoryQrCredentialStore, type QrCredentialStore } from '../qr/qr-credential.store.js';
 import {
   EligibilityRepository,
   type EligibilityRow,
   type EligibilityUnitOfWork,
+  type RegistrationListFilter,
+  type RegistrationListRow,
   type SangamIdAssignment,
 } from './eligibility.repository.js';
 
@@ -27,10 +30,44 @@ export class MemoryEligibilityRepository extends EligibilityRepository {
 class MemoryEligibilityUnit implements EligibilityUnitOfWork {
   readonly idempotency: IdempotencyStore;
   readonly audit: AuditStore;
+  readonly qrCredentials: QrCredentialStore;
 
   constructor(private readonly state: MemoryState) {
     this.idempotency = new MemoryIdempotencyStore(state);
     this.audit = new MemoryAuditStore(state);
+    this.qrCredentials = new MemoryQrCredentialStore(state);
+  }
+
+  async editionExists(editionId: string): Promise<boolean> {
+    return this.state.editions.some((row) => row.id === editionId);
+  }
+
+  async listRegistrations(filter: RegistrationListFilter): Promise<RegistrationListRow[]> {
+    const rows: RegistrationListRow[] = [];
+    for (const row of [...this.state.eligibility].sort((a, b) => (a.id < b.id ? -1 : 1))) {
+      const registration = this.state.registrations.find((item) => item.id === row.registrationId);
+      const participant = this.state.participants.find((item) => item.id === row.participantId);
+      if (!registration || !participant || registration.editionId !== filter.editionId) continue;
+      if (filter.eligibility && row.status !== filter.eligibility) continue;
+      if (filter.registrationType && registration.registrationType !== filter.registrationType) continue;
+      if (filter.afterId && row.id <= filter.afterId) continue;
+      rows.push({
+        eligibilityId: row.id,
+        registrationId: registration.id,
+        registrationReference: registration.reference,
+        registrationType: registration.registrationType,
+        participantId: participant.id,
+        displayName: participant.displayName,
+        sangamId: participant.sangamId,
+        eligibility: row.status,
+        hasActiveCredential: this.state.qrCredentials.some(
+          (item) => item.participantId === participant.id && item.editionId === registration.editionId && item.revokedAt === null,
+        ),
+        submittedAt: registration.submittedAt,
+        decidedAt: row.decidedAt,
+      });
+    }
+    return rows.slice(0, filter.limit);
   }
 
   async lockEligibility(registrationId: string, participantId: string): Promise<EligibilityRow | null> {

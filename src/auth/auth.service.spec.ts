@@ -1,6 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import { describe, expect, it } from 'vitest';
-import { DEV_ID_TOKEN_SECRET, type Env } from '../config/env.js';
+import { DEV_ID_TOKEN_SECRET, DEV_QR_SIGNING_SECRET, type Env } from '../config/env.js';
 import { DatabaseNotConfiguredError } from '../database/database.service.js';
 import { ApiProblem } from '../http/api-problem.js';
 import { AuthRepository } from './auth.repository.js';
@@ -22,6 +22,7 @@ function testConfig(overrides: Partial<Env> = {}): ConfigService<Env, true> {
     SESSION_COOKIE_SECURE: false,
     INVITATION_TTL_SECONDS: 604_800,
     PUBLIC_REGISTRATION_ENABLED: true,
+    QR_SIGNING_SECRET: DEV_QR_SIGNING_SECRET,
     ...overrides,
   };
   return { get: (key: keyof Env) => values[key] } as unknown as ConfigService<Env, true>;
@@ -174,6 +175,7 @@ describe('AuthService', () => {
       { key: 'volunteer', editionId: '00000000-0000-4000-8000-0000000000bb' },
     ]);
     expect(memory.auditActions()).toEqual(['invitation.accepted']);
+    expect(memory.volunteerProfileCount()).toBe(1);
 
     const mismatch = build();
     mismatch.memory.seedInvitation({
@@ -190,6 +192,7 @@ describe('AuthService', () => {
       'INVITATION_EMAIL_MISMATCH',
     );
     expect(mismatch.memory.userCount()).toBe(0);
+    expect(mismatch.memory.volunteerProfileCount()).toBe(0);
 
     const privileged = build();
     privileged.memory.seedInvitation({

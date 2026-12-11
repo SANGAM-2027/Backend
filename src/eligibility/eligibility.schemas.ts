@@ -21,5 +21,18 @@ export const eligibilityDecisionBodySchema = z
   })
   .strict();
 
+export const registrationListParamsSchema = z.object({ editionId: z.uuid() }).strict();
+
+export const registrationListQuerySchema = z
+  .object({
+    eligibility: z.enum(ELIGIBILITY_STATUSES).optional(),
+    registrationType: z.enum(['individual', 'team', 'escort', 'official', 'volunteer']).optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(25),
+    cursor: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
+  })
+  .strict();
+
 export type EligibilityParams = z.infer<typeof eligibilityParamsSchema>;
+export type RegistrationListParams = z.infer<typeof registrationListParamsSchema>;
+export type RegistrationListQuery = z.infer<typeof registrationListQuerySchema>;
 export type EligibilityDecisionBody = z.infer<typeof eligibilityDecisionBodySchema>;
