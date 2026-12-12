@@ -1,7 +1,8 @@
-import { Body, Controller, Header, Post, Req, Res } from '@nestjs/common';
+import { Body, Controller, Header, Post, Req, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { CompatBodyPipe, CompatError, toCompatError } from '../http/compat.js';
 import { parseIdempotencyKey, requestIdOf, type ContextRequest } from '../http/request-context.js';
+import { RateLimit, RateLimitGuard } from '../rate-limit/rate-limit.guard.js';
 import { websiteRegistrationSchema, type WebsiteRegistration } from './registrations.schemas.js';
 import { RegistrationsService } from './registrations.service.js';
 
@@ -12,6 +13,8 @@ export class RegistrationsController {
 
   @Post()
   @Header('Cache-Control', 'no-store')
+  @UseGuards(RateLimitGuard)
+  @RateLimit('registration')
   async submit(
     @Body(new CompatBodyPipe(websiteRegistrationSchema)) payload: WebsiteRegistration,
     @Req() request: ContextRequest,

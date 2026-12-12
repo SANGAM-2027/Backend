@@ -13,6 +13,7 @@ import { RequestIdMiddleware } from './http/request-id.middleware.js';
 import { InvitationsModule } from './invitations/invitations.module.js';
 import { MealsModule } from './meals/meals.module.js';
 import { QrModule } from './qr/qr.module.js';
+import { RateLimitModule } from './rate-limit/rate-limit.module.js';
 import { RegistrationsModule } from './registrations/registrations.module.js';
 import { ScannerModule } from './scanner/scanner.module.js';
 import { VolunteersModule } from './volunteers/volunteers.module.js';
@@ -27,6 +28,7 @@ import { VolunteersModule } from './volunteers/volunteers.module.js';
       validate: validateEnv,
     }),
     DatabaseModule,
+    RateLimitModule,
     HealthModule,
     AuthModule,
     EditionsModule,

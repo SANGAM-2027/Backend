@@ -54,6 +54,9 @@ Besides the variables in `.env.example`:
 |---|---|---|
 | `INVITATION_TTL_SECONDS` | `604800` (7 days) | Staff invitation lifetime, 3600–2592000 |
 | `PUBLIC_REGISTRATION_ENABLED` | `true`, but `false` when `NODE_ENV=production` | Turns on persistence for `POST /registrations`. Keep it off in production until the consent wording is approved. |
+| `CORS_ORIGINS` | `http://localhost:3000,http://localhost:5173`, but none when `NODE_ENV=production` | Exact origins allowed to call the API cross-origin with credentials. Production entries must be `https://`. |
+| `TRUST_PROXY_HOPS` | `0` | Trusted reverse proxies; set `1` behind the website proxy so per-IP limits see the client address. |
+| `RATE_LIMIT_*` | see `.env.example` | Registration and scanner quotas; API spec section 17. |
 
 ## Scripts
 
@@ -81,7 +84,8 @@ src/
   invitations/            one-time organizer and volunteer invitations
   idempotency/            Idempotency-Key replay store and request fingerprints
   audit/                  audit_logs writer
-  http/                   problem documents, Zod pipes, website {message} errors
+  http/                   problem documents, Zod pipes, website {message} errors, CORS and proxy setup
+  rate-limit/             in-process fixed-window limiter and the @RateLimit route guard
   health/                 GET /health: controller -> service -> database
 test/                     end-to-end HTTP tests
 ```

@@ -23,6 +23,13 @@ function testConfig(overrides: Partial<Env> = {}): ConfigService<Env, true> {
     INVITATION_TTL_SECONDS: 604_800,
     PUBLIC_REGISTRATION_ENABLED: true,
     QR_SIGNING_SECRET: DEV_QR_SIGNING_SECRET,
+    CORS_ORIGINS: [],
+    TRUST_PROXY_HOPS: 0,
+    RATE_LIMIT_REGISTRATION_IP_MAX: 30,
+    RATE_LIMIT_REGISTRATION_EMAIL_MAX: 10,
+    RATE_LIMIT_REGISTRATION_WINDOW_SECONDS: 600,
+    RATE_LIMIT_SCANNER_MAX: 120,
+    RATE_LIMIT_SCANNER_WINDOW_SECONDS: 60,
     ...overrides,
   };
   return { get: (key: keyof Env) => values[key] } as unknown as ConfigService<Env, true>;

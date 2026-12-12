@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEV_ID_TOKEN_SECRET, DEV_QR_SIGNING_SECRET, validateEnv } from './env.js';
+import { DEV_CORS_ORIGINS, DEV_ID_TOKEN_SECRET, DEV_QR_SIGNING_SECRET, validateEnv } from './env.js';
 
 const PRODUCTION_QR_SECRET = 'production-qr-signing-secret-0123456789';
 
@@ -19,7 +19,48 @@ describe('validateEnv', () => {
       INVITATION_TTL_SECONDS: 604_800,
       PUBLIC_REGISTRATION_ENABLED: true,
       QR_SIGNING_SECRET: DEV_QR_SIGNING_SECRET,
+      CORS_ORIGINS: ['http://localhost:3000', 'http://localhost:5173'],
+      TRUST_PROXY_HOPS: 0,
+      RATE_LIMIT_REGISTRATION_IP_MAX: 30,
+      RATE_LIMIT_REGISTRATION_EMAIL_MAX: 10,
+      RATE_LIMIT_REGISTRATION_WINDOW_SECONDS: 600,
+      RATE_LIMIT_SCANNER_MAX: 120,
+      RATE_LIMIT_SCANNER_WINDOW_SECONDS: 60,
     });
+  });
+
+  it('parses CORS_ORIGINS as a list of exact origins', () => {
+    expect(validateEnv({ CORS_ORIGINS: ' http://localhost:3000 , https://sangam.example ,' }).CORS_ORIGINS).toEqual([
+      'http://localhost:3000',
+      'https://sangam.example',
+    ]);
+    expect(validateEnv({ CORS_ORIGINS: '' }).CORS_ORIGINS).toEqual(DEV_CORS_ORIGINS);
+    for (const bad of ['*', 'https://sangam.example/', 'https://sangam.example/app', 'ftp://sangam.example', 'sangam.example']) {
+      expect(() => validateEnv({ CORS_ORIGINS: bad })).toThrow(/CORS_ORIGINS/);
+    }
+  });
+
+  it('sends no CORS policy in production unless https origins are listed', () => {
+    const production = {
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgres://localhost/sangam',
+      GOOGLE_CLIENT_ID: 'sangam.apps.googleusercontent.com',
+      QR_SIGNING_SECRET: PRODUCTION_QR_SECRET,
+    };
+    expect(validateEnv(production).CORS_ORIGINS).toEqual([]);
+    expect(validateEnv({ ...production, CORS_ORIGINS: 'https://sangam.example' }).CORS_ORIGINS).toEqual([
+      'https://sangam.example',
+    ]);
+    expect(() => validateEnv({ ...production, CORS_ORIGINS: 'http://localhost:3000' })).toThrow(/CORS_ORIGINS/);
+  });
+
+  it('bounds the rate limits and proxy hop count', () => {
+    expect(
+      validateEnv({ RATE_LIMIT_SCANNER_MAX: '300', RATE_LIMIT_REGISTRATION_WINDOW_SECONDS: '60', TRUST_PROXY_HOPS: '1' }),
+    ).toMatchObject({ RATE_LIMIT_SCANNER_MAX: 300, RATE_LIMIT_REGISTRATION_WINDOW_SECONDS: 60, TRUST_PROXY_HOPS: 1 });
+    expect(() => validateEnv({ RATE_LIMIT_REGISTRATION_IP_MAX: '0' })).toThrow(/RATE_LIMIT_REGISTRATION_IP_MAX/);
+    expect(() => validateEnv({ RATE_LIMIT_SCANNER_WINDOW_SECONDS: '7200' })).toThrow(/RATE_LIMIT_SCANNER_WINDOW_SECONDS/);
+    expect(() => validateEnv({ TRUST_PROXY_HOPS: '-1' })).toThrow(/TRUST_PROXY_HOPS/);
   });
 
   it('requires a non-default QR signing secret in production without echoing it', () => {

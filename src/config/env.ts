@@ -9,10 +9,43 @@ export const DEV_QR_SIGNING_SECRET = 'sangam-dev-qr-signing-secret-local-only';
 /** Seed value in system_bootstrap_state. It is not a Google account. */
 export const BOOTSTRAP_SUBJECT_PLACEHOLDER = 'pending-out-of-band-provisioning';
 
+/** Next.js website and Vite scanner dev servers. Production has no default: browser traffic is same-origin. */
+export const DEV_CORS_ORIGINS = ['http://localhost:3000', 'http://localhost:5173'] as const;
+
 const emptyToUndefined = (value: unknown) => (value === '' ? undefined : value);
 
 const optionalText = (max: number, min = 1) =>
   z.preprocess(emptyToUndefined, z.string().min(min).max(max).optional());
+
+function isExactOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (url.protocol === 'http:' || url.protocol === 'https:') && url.origin === value;
+  } catch {
+    return false;
+  }
+}
+
+const originList = z.preprocess(
+  (value) =>
+    typeof value === 'string' && value.trim() !== ''
+      ? value
+          .split(',')
+          .map((item) => item.trim())
+          .filter((item) => item !== '')
+      : undefined,
+  z
+    .array(
+      z
+        .string()
+        .max(200)
+        .refine(isExactOrigin, 'Each origin must be an exact scheme://host[:port] with no path or wildcard.'),
+    )
+    .max(20)
+    .optional(),
+);
+
+const positiveInt = (max: number, fallback: number) => z.coerce.number().int().min(1).max(max).default(fallback);
 
 export const envSchema = z
   .object({
@@ -38,6 +71,13 @@ export const envSchema = z
       z.enum(['true', 'false']).optional(),
     ),
     QR_SIGNING_SECRET: optionalText(200, 32),
+    CORS_ORIGINS: originList,
+    TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(10).default(0),
+    RATE_LIMIT_REGISTRATION_IP_MAX: positiveInt(10_000, 30),
+    RATE_LIMIT_REGISTRATION_EMAIL_MAX: positiveInt(1_000, 10),
+    RATE_LIMIT_REGISTRATION_WINDOW_SECONDS: positiveInt(86_400, 600),
+    RATE_LIMIT_SCANNER_MAX: positiveInt(100_000, 120),
+    RATE_LIMIT_SCANNER_WINDOW_SECONDS: positiveInt(3_600, 60),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production' && !env.DATABASE_URL) {
@@ -75,6 +115,13 @@ export const envSchema = z
         message: 'QR_SIGNING_SECRET must be set to a non-default value when NODE_ENV=production.',
       });
     }
+    if (env.NODE_ENV === 'production' && env.CORS_ORIGINS?.some((origin) => !origin.startsWith('https://'))) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CORS_ORIGINS'],
+        message: 'CORS_ORIGINS must list https:// origins only when NODE_ENV=production.',
+      });
+    }
     if (env.BOOTSTRAP_ALLOWLISTED_GOOGLE_SUBJECT === BOOTSTRAP_SUBJECT_PLACEHOLDER) {
       ctx.addIssue({
         code: 'custom',
@@ -104,6 +151,13 @@ export const envSchema = z
       ? env.PUBLIC_REGISTRATION_ENABLED === 'true'
       : env.NODE_ENV !== 'production',
     QR_SIGNING_SECRET: env.QR_SIGNING_SECRET ?? DEV_QR_SIGNING_SECRET,
+    CORS_ORIGINS: env.CORS_ORIGINS ?? (env.NODE_ENV === 'production' ? [] : [...DEV_CORS_ORIGINS]),
+    TRUST_PROXY_HOPS: env.TRUST_PROXY_HOPS,
+    RATE_LIMIT_REGISTRATION_IP_MAX: env.RATE_LIMIT_REGISTRATION_IP_MAX,
+    RATE_LIMIT_REGISTRATION_EMAIL_MAX: env.RATE_LIMIT_REGISTRATION_EMAIL_MAX,
+    RATE_LIMIT_REGISTRATION_WINDOW_SECONDS: env.RATE_LIMIT_REGISTRATION_WINDOW_SECONDS,
+    RATE_LIMIT_SCANNER_MAX: env.RATE_LIMIT_SCANNER_MAX,
+    RATE_LIMIT_SCANNER_WINDOW_SECONDS: env.RATE_LIMIT_SCANNER_WINDOW_SECONDS,
   }));
 
 export type Env = z.infer<typeof envSchema>;
