@@ -14,11 +14,17 @@ export interface DisplayCredentialRow {
   eligible: boolean;
 }
 
+export interface SangamIdRow {
+  sangamId: string | null;
+  assignedAt: Date | null;
+}
+
 export interface QrUnitOfWork {
   readonly idempotency: IdempotencyStore;
   readonly audit: AuditStore;
   readonly qrCredentials: QrCredentialStore;
   linkedParticipantIds(userId: string): Promise<string[]>;
+  findSangamId(participantId: string): Promise<SangamIdRow | null>;
   listActiveCredentials(participantId: string): Promise<DisplayCredentialRow[]>;
   editionExists(editionId: string): Promise<boolean>;
   /** Locks and returns eligible participants in the edition that have no active credential. */
@@ -61,6 +67,15 @@ export class PgQrUnitOfWork implements QrUnitOfWork {
       [userId],
     );
     return result.rows.map((row) => row.participant_id);
+  }
+
+  async findSangamId(participantId: string): Promise<SangamIdRow | null> {
+    const result = await this.query<SangamIdSql>(
+      'SELECT sangam_id, sangam_id_assigned_at FROM participants WHERE id = $1',
+      [participantId],
+    );
+    const row = result.rows[0];
+    return row ? { sangamId: row.sangam_id, assignedAt: row.sangam_id_assigned_at } : null;
   }
 
   async listActiveCredentials(participantId: string): Promise<DisplayCredentialRow[]> {
@@ -122,6 +137,11 @@ interface ParticipantIdSql extends QueryResultRow {
 
 interface IdSql extends QueryResultRow {
   id: string;
+}
+
+interface SangamIdSql extends QueryResultRow {
+  sangam_id: string | null;
+  sangam_id_assigned_at: Date | null;
 }
 
 interface CredentialSql extends QueryResultRow {

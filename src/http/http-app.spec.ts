@@ -14,7 +14,7 @@ describe('corsOptions', () => {
     });
     expect(options?.allowedHeaders).toEqual([...CORS_ALLOWED_HEADERS]);
     expect(CORS_ALLOWED_HEADERS).toEqual(
-      expect.arrayContaining(['Content-Type', 'Authorization', 'Idempotency-Key', 'X-CSRF-Token']),
+      expect.arrayContaining(['Content-Type', 'Authorization', 'Idempotency-Key', 'X-CSRF-Token', 'X-Bootstrap-Token']),
     );
     expect(options?.exposedHeaders).toEqual([...CORS_EXPOSED_HEADERS]);
     expect(CORS_EXPOSED_HEADERS).toEqual(expect.arrayContaining(['X-Request-Id', 'Retry-After']));

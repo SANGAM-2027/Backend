@@ -50,6 +50,14 @@ describe('PgEditionsUnitOfWork', () => {
     expect(calls[0]?.params.slice(0, 3)).toEqual([EDITION_ID, 3, 'active']);
   });
 
+  it('lists published events only, by keyset page', async () => {
+    const { calls, unit } = fakeQuery([]);
+    await unit.listPublishedEvents(EDITION_ID, null, 51);
+    expect(calls[0]?.text).toContain("e.status = 'published'");
+    expect(calls[0]?.text).toContain('ORDER BY e.id');
+    expect(calls[0]?.params).toEqual([EDITION_ID, null, 51]);
+  });
+
   it('keeps SQL text free of interpolated values and SELECT *', async () => {
     const source = await readFile(new URL('./editions.repository.ts', import.meta.url), 'utf8');
     const sql = [...source.matchAll(/`([^`]*)`/g)].map((match) => match[1] ?? '').filter((text) => /\b(SELECT|INSERT|UPDATE)\b/.test(text));

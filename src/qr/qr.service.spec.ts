@@ -6,7 +6,7 @@ import { DEV_QR_SIGNING_SECRET } from '../config/env.js';
 import type { MemoryDatabase } from '../database/memory-database.js';
 import { ApiProblem } from '../http/api-problem.js';
 import { QrKeyring } from './qr-keyring.js';
-import { currentQrQuerySchema } from './qr.schemas.js';
+import { currentQrQuerySchema, ownSangamIdQuerySchema } from './qr.schemas.js';
 import { QrService } from './qr.service.js';
 import { MemoryQrRepository } from './memory-qr.repository.js';
 
@@ -134,6 +134,57 @@ describe('QrService.currentCredential', () => {
   it('rejects unknown query fields', () => {
     const result = currentQrQuerySchema.safeParse({ token: 'x' });
     expect(result.error?.issues[0]?.code).toBe('unrecognized_keys');
+  });
+});
+
+describe('QrService.ownSangamId', () => {
+  const idQuery = (input: Record<string, unknown> = {}) => ownSangamIdQuerySchema.parse(input);
+
+  it('returns the assigned Sangam ID, or null before eligibility', async () => {
+    const { database, editionId, service } = setup();
+    const eligible = database.seedRegistration(editionId, { eligibility: 'eligible', sangamId: 'SGM-2026-0001' });
+    database.seedAccountLink(athlete.userId, eligible.participantId);
+    expect((await service.ownSangamId({ actor: athlete, query: idQuery() })).data).toEqual({
+      participantId: eligible.participantId,
+      sangamId: 'SGM-2026-0001',
+      assignedAt: expect.any(String),
+      status: 'assigned',
+    });
+
+    const other = actor('other-user', [{ key: 'participant', editionId: null }]);
+    const pending = database.seedRegistration(editionId);
+    database.seedAccountLink(other.userId, pending.participantId);
+    expect((await service.ownSangamId({ actor: other, query: idQuery() })).data).toEqual({
+      participantId: pending.participantId,
+      sangamId: null,
+      assignedAt: null,
+      status: 'not_assigned',
+    });
+  });
+
+  it('refuses unlinked accounts, other people, staff, and ambiguous selections', async () => {
+    const { database, editionId, service } = setup();
+    expect(await problem(service.ownSangamId({ actor: athlete, query: idQuery() }))).toMatchObject({
+      status: 403,
+      code: 'PARTICIPANT_LINK_REQUIRED',
+    });
+    const a = database.seedRegistration(editionId, { eligibility: 'eligible', sangamId: 'SGM-2026-0001' });
+    const b = database.seedRegistration(editionId, { eligibility: 'eligible', sangamId: 'SGM-2026-0002' });
+    const stranger = database.seedRegistration(editionId, { eligibility: 'eligible', sangamId: 'SGM-2026-0003' });
+    database.seedAccountLink(athlete.userId, a.participantId);
+    database.seedAccountLink(athlete.userId, b.participantId);
+    expect(await problem(service.ownSangamId({ actor: athlete, query: idQuery() }))).toMatchObject({
+      status: 409,
+      code: 'MULTIPLE_PARTICIPANT_LINKS',
+    });
+    const chosen = await service.ownSangamId({ actor: athlete, query: idQuery({ participantId: b.participantId }) });
+    expect(chosen.data.sangamId).toBe('SGM-2026-0002');
+    expect(
+      await problem(service.ownSangamId({ actor: athlete, query: idQuery({ participantId: stranger.participantId }) })),
+    ).toMatchObject({ status: 403, code: 'PARTICIPANT_LINK_REQUIRED' });
+    const volunteer = actor('volunteer', [{ key: 'volunteer', editionId }]);
+    expect(await problem(service.ownSangamId({ actor: volunteer, query: idQuery() }))).toMatchObject({ status: 403, code: 'FORBIDDEN' });
+    expect(ownSangamIdQuerySchema.safeParse({ editionId }).success).toBe(false);
   });
 });
 

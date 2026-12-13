@@ -104,6 +104,14 @@ class MemoryEditionsUnit implements EditionsUnitOfWork {
       .map(toEventRow);
   }
 
+  async listPublishedEvents(editionId: string, afterId: string | null, limit: number): Promise<EventRow[]> {
+    return this.state.events
+      .filter((row) => row.editionId === editionId && row.status === 'published' && (afterId === null || row.id > afterId))
+      .sort((left, right) => (left.id < right.id ? -1 : 1))
+      .slice(0, limit)
+      .map(toEventRow);
+  }
+
   async lockEvent(eventId: string): Promise<LockedEventRow | null> {
     const row = this.state.events.find((item) => item.id === eventId);
     if (!row) return null;

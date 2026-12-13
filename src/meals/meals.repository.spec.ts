@@ -65,6 +65,27 @@ describe('PgMealsUnitOfWork', () => {
     expect(calls[1]?.params).toEqual([EDITION, 'lunch-1']);
   });
 
+  it('lists services and stations by keyset page without locking rows', async () => {
+    const { calls, unit } = fakeQuery([
+      { id: SERVICE, meal_service_id: SERVICE, station_code: 'A-1', display_name: 'Counter A', status: 'active', created_at: new Date(0) },
+    ]);
+    await unit.listMealServices(EDITION, null, 26);
+    expect(calls[0]?.text).toContain('WHERE edition_id = $1');
+    expect(calls[0]?.text).toContain('service_date::text');
+    expect(calls[0]?.text).not.toContain('FOR UPDATE');
+    expect(calls[0]?.params).toEqual([EDITION, null, 26]);
+
+    const stations = await unit.listStations(SERVICE, PARTICIPANT, 3);
+    expect(calls[1]?.text).toContain('FROM service_stations');
+    expect(calls[1]?.text).toContain('ORDER BY id');
+    expect(calls[1]?.params).toEqual([SERVICE, PARTICIPANT, 3]);
+    expect(stations[0]).toMatchObject({ mealServiceId: SERVICE, stationCode: 'A-1', displayName: 'Counter A' });
+
+    await unit.findMealService(SERVICE);
+    expect(calls[2]?.text).not.toContain('FOR UPDATE');
+    expect(calls[2]?.params).toEqual([SERVICE]);
+  });
+
   it('keeps every statement parameterized', async () => {
     const source = await readFile(new URL('./meals.repository.ts', import.meta.url), 'utf8');
     const sql = [...source.matchAll(/`([^`]*)`/g)].map((match) => match[1] ?? '').filter((text) => /\b(SELECT|INSERT|UPDATE)\b/.test(text));

@@ -2,10 +2,18 @@ import { Injectable } from '@nestjs/common';
 import type { AuditSummary } from '../audit/audit.store.js';
 import { actingRoleKey, hasEditionPermission, type Actor } from '../auth/edition-scope.js';
 import { ApiProblem, forbidden } from '../http/api-problem.js';
+import { decodeCursor, paginate, type Page } from '../http/cursor.js';
 import { inTransaction } from '../http/persistence-errors.js';
 import { requestFingerprint } from '../idempotency/fingerprint.js';
 import { runIdempotent } from '../idempotency/idempotent.js';
-import type { CreateMealServiceBody, CreateStationBody, IssueEntitlementsBody, UpdateMealServiceBody } from './meals.schemas.js';
+import type {
+  CreateMealServiceBody,
+  CreateStationBody,
+  IssueEntitlementsBody,
+  ListMealServicesQuery,
+  ListStationsQuery,
+  UpdateMealServiceBody,
+} from './meals.schemas.js';
 import { MealsRepository, type MealServiceRow, type MealsUnitOfWork, type StationRow } from './meals.repository.js';
 
 export const MEAL_MANAGE = 'meal.manage';
@@ -82,6 +90,36 @@ export class MealsService {
         return toMealService(inserted.row);
       }),
     );
+  }
+
+  async listMealServices(input: { actor: Actor; query: ListMealServicesQuery }): Promise<{ data: MealServiceResponse[]; page: Page }> {
+    if (!hasEditionPermission(input.actor, MEAL_MANAGE, input.query.editionId)) throw forbidden();
+    const afterId = decodeCursor(input.query.cursor);
+    const rows = await inTransaction(() =>
+      this.repository.transaction((unit) => unit.listMealServices(input.query.editionId, afterId, input.query.limit + 1)),
+    );
+    const { items, page } = paginate(rows, input.query.limit, (row) => row.id);
+    return { data: items.map(toMealService), page };
+  }
+
+  async listStations(input: {
+    actor: Actor;
+    mealServiceId: string;
+    query: ListStationsQuery;
+  }): Promise<{ data: StationResponse[]; page: Page }> {
+    if (!input.actor.permissions.has(MEAL_MANAGE)) throw forbidden();
+    const afterId = decodeCursor(input.query.cursor);
+    const rows = await inTransaction(() =>
+      this.repository.transaction(async (unit) => {
+        const service = await unit.findMealService(input.mealServiceId);
+        if (!service || !hasEditionPermission(input.actor, MEAL_MANAGE, service.editionId)) {
+          throw new ApiProblem(404, 'NOT_FOUND', 'Not found', 'This meal service was not found.');
+        }
+        return unit.listStations(service.id, afterId, input.query.limit + 1);
+      }),
+    );
+    const { items, page } = paginate(rows, input.query.limit, (row) => row.id);
+    return { data: items.map(toStation), page };
   }
 
   async updateStatus(input: {

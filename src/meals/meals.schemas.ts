@@ -29,6 +29,13 @@ export const createMealServiceBodySchema = z
 
 export const mealServiceParamsSchema = z.object({ mealServiceId: z.uuid() }).strict();
 
+const limit = z.coerce.number().int().min(1).max(100).default(25);
+const cursor = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional();
+
+export const listMealServicesQuerySchema = z.object({ editionId: z.uuid(), limit, cursor }).strict();
+
+export const listStationsQuerySchema = z.object({ limit, cursor }).strict();
+
 /**
  * Status changes only. `expectedStatus` is the concurrency check: meal_services has no version
  * column, and every allowed transition moves forward, so a stale status cannot be reapplied.
@@ -87,6 +94,8 @@ export const issueEntitlementsBodySchema = z
 
 export type CreateMealServiceBody = z.infer<typeof createMealServiceBodySchema>;
 export type MealServiceParams = z.infer<typeof mealServiceParamsSchema>;
+export type ListMealServicesQuery = z.infer<typeof listMealServicesQuerySchema>;
+export type ListStationsQuery = z.infer<typeof listStationsQuerySchema>;
 export type UpdateMealServiceBody = z.infer<typeof updateMealServiceBodySchema>;
 export type CreateStationBody = z.infer<typeof createStationBodySchema>;
 export type IssueEntitlementsBody = z.infer<typeof issueEntitlementsBodySchema>;

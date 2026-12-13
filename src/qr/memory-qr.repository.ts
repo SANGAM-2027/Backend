@@ -2,7 +2,7 @@ import type { AuditStore } from '../audit/audit.store.js';
 import { MemoryAuditStore, MemoryDatabase, MemoryIdempotencyStore, type MemoryState } from '../database/memory-database.js';
 import type { IdempotencyStore } from '../idempotency/idempotency.store.js';
 import { MemoryQrCredentialStore, type QrCredentialStore } from './qr-credential.store.js';
-import { QrRepository, type DisplayCredentialRow, type QrUnitOfWork } from './qr.repository.js';
+import { QrRepository, type DisplayCredentialRow, type QrUnitOfWork, type SangamIdRow } from './qr.repository.js';
 
 /** In-memory persistence for unit and HTTP tests. Production uses PgQrRepository. */
 export class MemoryQrRepository extends QrRepository {
@@ -37,6 +37,11 @@ class MemoryQrUnit implements QrUnitOfWork {
 
   async linkedParticipantIds(userId: string): Promise<string[]> {
     return this.state.accountLinks.filter((row) => row.userId === userId).map((row) => row.participantId);
+  }
+
+  async findSangamId(participantId: string): Promise<SangamIdRow | null> {
+    const row = this.state.participants.find((participant) => participant.id === participantId);
+    return row ? { sangamId: row.sangamId, assignedAt: row.sangamIdAssignedAt } : null;
   }
 
   async listActiveCredentials(participantId: string): Promise<DisplayCredentialRow[]> {

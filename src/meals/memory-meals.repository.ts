@@ -62,6 +62,26 @@ class MemoryMealsUnit implements MealsUnitOfWork {
     return row ? { ...row } : null;
   }
 
+  async findMealService(mealServiceId: string): Promise<MealServiceRow | null> {
+    return this.lockMealService(mealServiceId);
+  }
+
+  async listMealServices(editionId: string, afterId: string | null, limit: number): Promise<MealServiceRow[]> {
+    return this.state.mealServices
+      .filter((row) => row.editionId === editionId && (afterId === null || row.id > afterId))
+      .sort((a, b) => (a.id < b.id ? -1 : 1))
+      .slice(0, limit)
+      .map((row) => ({ ...row }));
+  }
+
+  async listStations(mealServiceId: string, afterId: string | null, limit: number): Promise<StationRow[]> {
+    return this.state.stations
+      .filter((row) => row.mealServiceId === mealServiceId && (afterId === null || row.id > afterId))
+      .sort((a, b) => (a.id < b.id ? -1 : 1))
+      .slice(0, limit)
+      .map(({ id, stationCode, displayName, status, createdAt }) => ({ id, mealServiceId, stationCode, displayName, status, createdAt }));
+  }
+
   async updateMealServiceStatus(mealServiceId: string, status: string): Promise<MealServiceRow> {
     const row = this.state.mealServices.find((item) => item.id === mealServiceId);
     if (!row) throw new Error('Meal service update did not return a row.');

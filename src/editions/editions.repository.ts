@@ -63,6 +63,8 @@ export interface EditionsUnitOfWork {
   /** Returns null when `expectedVersion` no longer matches. */
   updateEdition(editionId: string, expectedVersion: number, values: EditionValues): Promise<EditionRow | null>;
   listEvents(editionId: string): Promise<EventRow[]>;
+  /** Published events only, ordered by id; `afterId` is the last id of the previous page. */
+  listPublishedEvents(editionId: string, afterId: string | null, limit: number): Promise<EventRow[]>;
   lockEvent(eventId: string): Promise<LockedEventRow | null>;
   updateEventStatus(eventId: string, status: string): Promise<EventRow>;
 }
@@ -182,6 +184,22 @@ export class PgEditionsUnitOfWork implements EditionsUnitOfWork {
        WHERE e.edition_id = $1
        ORDER BY e.event_key`,
       [editionId],
+    );
+    return result.rows.map(toEvent);
+  }
+
+  async listPublishedEvents(editionId: string, afterId: string | null, limit: number): Promise<EventRow[]> {
+    const result = await this.query<EventSql>(
+      `SELECT e.id, e.edition_id, e.event_key, s.sport_key, e.display_name, e.status,
+              e.registration_opens_at, e.registration_closes_at, e.updated_at
+       FROM events e
+       JOIN sports s ON s.id = e.sport_id
+       WHERE e.edition_id = $1
+         AND e.status = 'published'
+         AND ($2::uuid IS NULL OR e.id > $2)
+       ORDER BY e.id
+       LIMIT $3`,
+      [editionId, afterId, limit],
     );
     return result.rows.map(toEvent);
   }

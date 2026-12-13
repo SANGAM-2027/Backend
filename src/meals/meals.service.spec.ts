@@ -7,6 +7,8 @@ import {
   createMealServiceBodySchema,
   createStationBodySchema,
   issueEntitlementsBodySchema,
+  listMealServicesQuerySchema,
+  listStationsQuerySchema,
   updateMealServiceBodySchema,
 } from './meals.schemas.js';
 import { MealsService } from './meals.service.js';
@@ -85,6 +87,62 @@ describe('MealsService meal services and stations', () => {
     expect(await problem(service.createStation({ actor: organizer, mealServiceId: foreign, body: station, requestId: 'r' }))).toMatchObject({
       status: 404,
     });
+  });
+
+  it('lists the edition services and their stations page by page, scoped to the organizer edition', async () => {
+    const { database, editionId, organizer, service } = setup();
+    const otherEdition = database.seedEdition();
+    const first = database.seedMealService(editionId, 'draft');
+    database.seedStation(editionId, first.mealServiceId);
+    database.seedMealService(editionId);
+    database.seedMealService(otherEdition);
+
+    const page1 = await service.listMealServices({ actor: organizer, query: listMealServicesQuerySchema.parse({ editionId, limit: 1 }) });
+    expect(page1.data).toHaveLength(1);
+    expect(page1.page).toMatchObject({ limit: 1, hasMore: true });
+    const page2 = await service.listMealServices({
+      actor: organizer,
+      query: listMealServicesQuerySchema.parse({ editionId, limit: 1, cursor: page1.page.nextCursor }),
+    });
+    expect(page2.page.hasMore).toBe(false);
+    const listed = [...page1.data, ...page2.data];
+    expect(listed.every((row) => row.editionId === editionId)).toBe(true);
+    expect(listed.find((row) => row.mealServiceId === first.mealServiceId)).toMatchObject({ serviceDate: '2026-12-20', status: 'draft' });
+
+    const stations = await service.listStations({
+      actor: organizer,
+      mealServiceId: first.mealServiceId,
+      query: listStationsQuerySchema.parse({}),
+    });
+    expect(stations.data).toHaveLength(2);
+    expect(stations.data[0]).toMatchObject({ mealServiceId: first.mealServiceId, status: 'active' });
+    expect(stations.page).toMatchObject({ limit: 25, hasMore: false, nextCursor: null });
+
+    expect(
+      await problem(service.listMealServices({ actor: organizer, query: listMealServicesQuerySchema.parse({ editionId: otherEdition }) })),
+    ).toMatchObject({ status: 403 });
+    const foreign = database.state.mealServices.find((row) => row.editionId === otherEdition)!.id;
+    expect(
+      await problem(service.listStations({ actor: organizer, mealServiceId: foreign, query: listStationsQuerySchema.parse({}) })),
+    ).toMatchObject({ status: 404, code: 'NOT_FOUND' });
+    const admin = actor(randomUUID(), [{ key: 'system_administrator', editionId: null }]);
+    expect(
+      await problem(service.listMealServices({ actor: admin, query: listMealServicesQuerySchema.parse({ editionId }) })),
+    ).toMatchObject({ status: 403 });
+    expect(
+      await problem(
+        service.listMealServices({ actor: organizer, query: listMealServicesQuerySchema.parse({ editionId, cursor: 'bm90LWEtdXVpZA' }) }),
+      ),
+    ).toMatchObject({ status: 400, code: 'VALIDATION_ERROR' });
+    expect(database.auditActions()).toEqual([]);
+  });
+
+  it('validates the list queries', () => {
+    expect(listMealServicesQuerySchema.safeParse({}).success).toBe(false);
+    expect(listMealServicesQuerySchema.safeParse({ editionId: randomUUID(), limit: '101' }).success).toBe(false);
+    expect(listMealServicesQuerySchema.safeParse({ editionId: randomUUID(), status: 'open' }).error?.issues[0]?.code).toBe('unrecognized_keys');
+    expect(listStationsQuerySchema.parse({ limit: '5' })).toEqual({ limit: 5 });
+    expect(listStationsQuerySchema.safeParse({ editionId: randomUUID() }).success).toBe(false);
   });
 
   it('validates meal periods, dates, and unknown fields', () => {

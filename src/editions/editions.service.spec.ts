@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Actor } from '../auth/edition-scope.js';
 import { permissionsFor, type RoleKey } from '../auth/role-catalog.js';
 import { ApiProblem } from '../http/api-problem.js';
-import { createEditionBodySchema, updateEditionBodySchema } from './editions.schemas.js';
+import { createEditionBodySchema, listPublicEventsQuerySchema, updateEditionBodySchema } from './editions.schemas.js';
 import { EditionsService } from './editions.service.js';
 import { EVENT_CATALOG } from './event-catalog.js';
 import { MemoryEditionsRepository } from './memory-editions.repository.js';
@@ -202,6 +202,42 @@ describe('EditionsService.updateEventStatus', () => {
       }),
     );
     expect(denied.status).toBe(403);
+  });
+});
+
+describe('EditionsService.listPublicEvents', () => {
+  it('lists only published events, and hides draft or unknown editions', async () => {
+    const { service, repository, created, editionId, organizer } = await setup();
+    const query = (input: Record<string, unknown>) => listPublicEventsQuerySchema.parse({ editionId, ...input });
+    expect(await problem(service.listPublicEvents({ query: query({}) }))).toEqual({ status: 404, code: 'EDITION_NOT_FOUND' });
+
+    repository.database.state.editions[0]!.status = 'active';
+    expect((await service.listPublicEvents({ query: query({}) })).data).toEqual([]);
+
+    for (const key of ['badminton', 'chess']) {
+      const event = created.body.data.events.find((item) => item.key === key)!;
+      await service.updateEventStatus({
+        actor: organizer,
+        eventId: event.id,
+        body: { status: 'published', expectedStatus: 'draft' },
+        requestId: 'r',
+      });
+    }
+    const first = await service.listPublicEvents({ query: query({ limit: 1 }) });
+    expect(first.page).toMatchObject({ limit: 1, hasMore: true });
+    const second = await service.listPublicEvents({ query: query({ limit: 1, cursor: first.page.nextCursor }) });
+    expect(second.page.hasMore).toBe(false);
+    const listed = [...first.data, ...second.data];
+    expect(listed.map((event) => event.key).sort()).toEqual(['badminton', 'chess']);
+    expect(listed[0]).not.toHaveProperty('status');
+    expect(listed.find((event) => event.key === 'badminton')).toMatchObject({ editionId, sportKey: 'badminton', displayName: 'Badminton' });
+
+    expect(await problem(service.listPublicEvents({ query: query({ editionId: '00000000-0000-4000-8000-000000000000' }) }))).toEqual({
+      status: 404,
+      code: 'EDITION_NOT_FOUND',
+    });
+    expect(listPublicEventsQuerySchema.safeParse({ editionId, status: 'draft' }).error?.issues[0]?.code).toBe('unrecognized_keys');
+    expect(listPublicEventsQuerySchema.safeParse({}).success).toBe(false);
   });
 });
 

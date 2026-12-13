@@ -1,10 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { actingRoleKey, hasEditionPermission, type Actor } from '../auth/edition-scope.js';
 import { ApiProblem, forbidden, unavailable } from '../http/api-problem.js';
+import { decodeCursor, paginate, type Page } from '../http/cursor.js';
 import { inTransaction } from '../http/persistence-errors.js';
 import { requestFingerprint } from '../idempotency/fingerprint.js';
 import { runIdempotent } from '../idempotency/idempotent.js';
-import type { CreateEditionBody, UpdateEditionBody, UpdateEventBody } from './editions.schemas.js';
+import type { CreateEditionBody, ListPublicEventsQuery, UpdateEditionBody, UpdateEventBody } from './editions.schemas.js';
 import { EditionsRepository, type EditionRow, type EditionValues, type EventRow } from './editions.repository.js';
 import { EVENT_CATALOG } from './event-catalog.js';
 
@@ -16,6 +17,16 @@ export interface EventResponse {
   displayName: string;
   status: string;
   updatedAt: string;
+}
+
+export interface PublicEventResponse {
+  id: string;
+  editionId: string;
+  key: string;
+  sportKey: string;
+  displayName: string;
+  registrationOpensAt: string | null;
+  registrationClosesAt: string | null;
 }
 
 export interface EditionResponse {
@@ -106,6 +117,31 @@ export class EditionsService {
       ),
     );
     return { status: result.replayed ? 200 : result.status, body: result.body };
+  }
+
+  /** Public list: published events of an edition that is no longer a draft. */
+  async listPublicEvents(input: { query: ListPublicEventsQuery }): Promise<{ data: PublicEventResponse[]; page: Page }> {
+    const afterId = decodeCursor(input.query.cursor);
+    const rows = await inTransaction(() =>
+      this.repository.transaction(async (unit) => {
+        const edition = await unit.findEdition(input.query.editionId);
+        if (!edition || edition.status === 'draft') throw editionNotFound();
+        return unit.listPublishedEvents(edition.id, afterId, input.query.limit + 1);
+      }),
+    );
+    const { items, page } = paginate(rows, input.query.limit, (row) => row.id);
+    return {
+      data: items.map((row) => ({
+        id: row.id,
+        editionId: row.editionId,
+        key: row.key,
+        sportKey: row.sportKey,
+        displayName: row.displayName,
+        registrationOpensAt: row.registrationOpensAt?.toISOString() ?? null,
+        registrationClosesAt: row.registrationClosesAt?.toISOString() ?? null,
+      })),
+      page,
+    };
   }
 
   async readEdition(input: {

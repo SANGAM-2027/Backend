@@ -371,6 +371,36 @@ describe('Phase 4B HTTP: registration listing, QR credentials, meals, and scanni
     await athlete.agent.post(backfillPath).set('X-CSRF-Token', athlete.csrf).set('Idempotency-Key', randomUUID()).expect(403);
   });
 
+  it('shows the athlete their own Sangam ID once eligible, and null before', async () => {
+    const { database, server, admin, editionId } = await eventDay();
+    const [first, second] = await athletesInOrder(database, admin, editionId);
+    await approve(admin, first!);
+
+    const athlete = await signIn(server, 'athlete-sub', 'one@example.org');
+    const unlinked = await athlete.agent.get('/api/v1/participants/me/id').expect(403);
+    expect(unlinked.body.code).toBe('PARTICIPANT_LINK_REQUIRED');
+    database.seedAccountLink(await userIdOf(athlete), first!.participantId);
+
+    const own = await athlete.agent.get('/api/v1/participants/me/id').expect(200);
+    expect(own.headers['cache-control']).toBe('no-store');
+    expect(own.body.data).toEqual({
+      participantId: first!.participantId,
+      sangamId: expect.stringMatching(/^SGM-\d{4}-\d{4,}$/),
+      assignedAt: expect.any(String),
+      status: 'assigned',
+    });
+    await athlete.agent.get(`/api/v1/participants/me/id?participantId=${second!.participantId}`).expect(403);
+    await athlete.agent.get('/api/v1/participants/me/id?token=x').expect(400);
+
+    const pendingAthlete = await signIn(server, 'pending-sub', 'two@example.org');
+    database.seedAccountLink(await userIdOf(pendingAthlete), second!.participantId);
+    const pending = await pendingAthlete.agent.get('/api/v1/participants/me/id').expect(200);
+    expect(pending.body.data).toEqual({ participantId: second!.participantId, sangamId: null, assignedAt: null, status: 'not_assigned' });
+
+    await admin.agent.get('/api/v1/participants/me/id').expect(403);
+    await request(server as Parameters<typeof request>[0]).get('/api/v1/participants/me/id').expect(401);
+  });
+
   it('issues meals only to eligible athletes, never to pending people or staff accounts', async () => {
     const { database, server, admin, organizer, editionId } = await eventDay([
       ['one@example.org', 'individual'],
@@ -564,5 +594,73 @@ describe('Phase 4B HTTP: registration listing, QR credentials, meals, and scanni
     );
     expect(results.map((response) => response.body.data.result).sort()).toEqual(['already_redeemed', 'already_redeemed', 'already_redeemed', 'redeemed']);
     expect(database.state.foodRedemptions).toHaveLength(1);
+  });
+
+  it('lists only published events to anonymous visitors', async () => {
+    const { server, editionId } = await eventDay([]);
+    const anonymous = request(server as Parameters<typeof request>[0]);
+    const listed = await anonymous.get(`/api/v1/events?editionId=${editionId}`).expect(200);
+    expect(listed.headers['cache-control']).toBe('no-store');
+    expect(listed.body).toEqual({
+      data: [
+        {
+          id: expect.any(String),
+          editionId,
+          key: 'athletics',
+          sportKey: 'athletics',
+          displayName: 'Athletics',
+          registrationOpensAt: null,
+          registrationClosesAt: null,
+        },
+      ],
+      page: { limit: 50, nextCursor: null, hasMore: false },
+    });
+    await anonymous.get(`/api/v1/events?editionId=${randomUUID()}`).expect(404);
+    await anonymous.get('/api/v1/events').expect(400);
+    const unknown = await anonymous.get(`/api/v1/events?editionId=${editionId}&status=draft`).expect(400);
+    expect(unknown.body.errors[0]).toMatchObject({ field: 'status', code: 'UNKNOWN_FIELD' });
+  });
+
+  it('lists meal services and their counters for the organizer of the edition only', async () => {
+    const { database, server, admin, organizer, editionId } = await eventDay([]);
+    const lunch = await openLunch(organizer, editionId);
+
+    const services = await organizer.agent.get(`/api/v1/organizer/meal-services?editionId=${editionId}`).expect(200);
+    expect(services.headers['cache-control']).toBe('no-store');
+    expect(services.body).toEqual({
+      data: [
+        expect.objectContaining({
+          mealServiceId: lunch.mealServiceId,
+          editionId,
+          serviceKey: 'lunch-day-1',
+          mealPeriod: 'lunch',
+          serviceDate: '2026-12-20',
+          locationName: 'Hall A',
+          status: 'open',
+        }),
+      ],
+      page: { limit: 25, nextCursor: null, hasMore: false },
+    });
+    const stations = await organizer.agent.get(`/api/v1/organizer/meal-services/${lunch.mealServiceId}/stations`).expect(200);
+    expect(stations.body).toEqual({
+      data: [{ stationId: lunch.stationId, mealServiceId: lunch.mealServiceId, stationCode: 'A-1', displayName: 'Counter A', status: 'active' }],
+      page: { limit: 25, nextCursor: null, hasMore: false },
+    });
+
+    await organizer.agent.get('/api/v1/organizer/meal-services').expect(400);
+    const unknown = await organizer.agent.get(`/api/v1/organizer/meal-services?editionId=${editionId}&status=open`).expect(400);
+    expect(unknown.body.errors[0]).toMatchObject({ field: 'status', code: 'UNKNOWN_FIELD' });
+    await organizer.agent.get(`/api/v1/organizer/meal-services/not-a-uuid/stations`).expect(400);
+    await organizer.agent.get(`/api/v1/organizer/meal-services/${randomUUID()}/stations`).expect(404);
+
+    const otherEdition = database.seedEdition();
+    const foreign = database.seedMealService(otherEdition).mealServiceId;
+    await organizer.agent.get(`/api/v1/organizer/meal-services?editionId=${otherEdition}`).expect(403);
+    await organizer.agent.get(`/api/v1/organizer/meal-services/${foreign}/stations`).expect(404);
+
+    await admin.agent.get(`/api/v1/organizer/meal-services?editionId=${editionId}`).expect(403);
+    const volunteer = await volunteerFor(server, organizer, editionId, 'food-list', lunch);
+    await volunteer.agent.get(`/api/v1/organizer/meal-services/${lunch.mealServiceId}/stations`).expect(403);
+    await request(server as Parameters<typeof request>[0]).get(`/api/v1/organizer/meal-services?editionId=${editionId}`).expect(401);
   });
 });

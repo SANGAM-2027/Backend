@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, HttpCode, Param, Patch, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { RequirePermissions } from '../auth/auth.decorators.js';
 import { AuthGuard, CsrfGuard, PermissionsGuard } from '../auth/auth.guard.js';
@@ -13,11 +13,13 @@ import {
   createEditionBodySchema,
   editionParamsSchema,
   eventParamsSchema,
+  listPublicEventsQuerySchema,
   updateEditionBodySchema,
   updateEventBodySchema,
   type CreateEditionBody,
   type EditionParams,
   type EventParams,
+  type ListPublicEventsQuery,
   type UpdateEditionBody,
   type UpdateEventBody,
 } from './editions.schemas.js';
@@ -77,6 +79,17 @@ export class OrganizerEditionsController {
       requestId: requestIdOf(request),
     });
     return { data };
+  }
+}
+
+@Controller('api/v1/events')
+export class PublicEventsController {
+  constructor(private readonly editions: EditionsService) {}
+
+  @Get()
+  @Header('Cache-Control', 'no-store')
+  async list(@Query(new ZodBodyPipe(listPublicEventsQuerySchema)) query: ListPublicEventsQuery) {
+    return this.editions.listPublicEvents({ query });
   }
 }
 

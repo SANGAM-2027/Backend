@@ -9,6 +9,7 @@ export const CORS_ALLOWED_HEADERS = [
   'Idempotency-Key',
   'X-CSRF-Token',
   'X-Request-Id',
+  'X-Bootstrap-Token',
 ] as const;
 
 export const CORS_EXPOSED_HEADERS = [

@@ -62,6 +62,11 @@ export interface MealsUnitOfWork {
   editionStatus(editionId: string): Promise<string | null>;
   insertMealService(input: NewMealService): Promise<MealServiceInsert>;
   lockMealService(mealServiceId: string): Promise<MealServiceRow | null>;
+  findMealService(mealServiceId: string): Promise<MealServiceRow | null>;
+  /** Ordered by id; `afterId` is the last id of the previous page. */
+  listMealServices(editionId: string, afterId: string | null, limit: number): Promise<MealServiceRow[]>;
+  /** Ordered by id; `afterId` is the last id of the previous page. */
+  listStations(mealServiceId: string, afterId: string | null, limit: number): Promise<StationRow[]>;
   updateMealServiceStatus(mealServiceId: string, status: string): Promise<MealServiceRow>;
   /** Returns null when the station code is already used in this service. */
   insertStation(mealServiceId: string, stationCode: string, displayName: string): Promise<StationRow | null>;
@@ -132,6 +137,43 @@ export class PgMealsUnitOfWork implements MealsUnitOfWork {
     return row ? toMealService(row) : null;
   }
 
+  async findMealService(mealServiceId: string): Promise<MealServiceRow | null> {
+    const result = await this.query<MealServiceSql>(
+      `SELECT id, edition_id, service_key, meal_period, service_date::text AS service_date,
+                 starts_at, ends_at, location_name, status, created_at, updated_at FROM meal_services WHERE id = $1`,
+      [mealServiceId],
+    );
+    const row = result.rows[0];
+    return row ? toMealService(row) : null;
+  }
+
+  async listMealServices(editionId: string, afterId: string | null, limit: number): Promise<MealServiceRow[]> {
+    const result = await this.query<MealServiceSql>(
+      `SELECT id, edition_id, service_key, meal_period, service_date::text AS service_date,
+              starts_at, ends_at, location_name, status, created_at, updated_at
+       FROM meal_services
+       WHERE edition_id = $1
+         AND ($2::uuid IS NULL OR id > $2)
+       ORDER BY id
+       LIMIT $3`,
+      [editionId, afterId, limit],
+    );
+    return result.rows.map(toMealService);
+  }
+
+  async listStations(mealServiceId: string, afterId: string | null, limit: number): Promise<StationRow[]> {
+    const result = await this.query<StationSql>(
+      `SELECT id, meal_service_id, station_code, display_name, status, created_at
+       FROM service_stations
+       WHERE meal_service_id = $1
+         AND ($2::uuid IS NULL OR id > $2)
+       ORDER BY id
+       LIMIT $3`,
+      [mealServiceId, afterId, limit],
+    );
+    return result.rows.map(toStation);
+  }
+
   async updateMealServiceStatus(mealServiceId: string, status: string): Promise<MealServiceRow> {
     const result = await this.query<MealServiceSql>(
       `UPDATE meal_services SET status = $2, updated_at = now()
@@ -154,16 +196,7 @@ export class PgMealsUnitOfWork implements MealsUnitOfWork {
       [mealServiceId, stationCode, displayName],
     );
     const row = result.rows[0];
-    return row
-      ? {
-          id: row.id,
-          mealServiceId: row.meal_service_id,
-          stationCode: row.station_code,
-          displayName: row.display_name,
-          status: row.status,
-          createdAt: row.created_at,
-        }
-      : null;
+    return row ? toStation(row) : null;
   }
 
   async issueEntitlements(input: EntitlementIssue): Promise<EntitlementIssueRow[]> {
@@ -231,6 +264,17 @@ function toMealService(row: MealServiceSql): MealServiceRow {
     status: row.status,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function toStation(row: StationSql): StationRow {
+  return {
+    id: row.id,
+    mealServiceId: row.meal_service_id,
+    stationCode: row.station_code,
+    displayName: row.display_name,
+    status: row.status,
+    createdAt: row.created_at,
   };
 }
 

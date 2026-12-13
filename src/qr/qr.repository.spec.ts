@@ -39,6 +39,15 @@ describe('PgQrUnitOfWork', () => {
     expect(calls[1]?.params).toEqual([PARTICIPANT]);
   });
 
+  it('reads the Sangam ID of one participant by id', async () => {
+    const assignedAt = new Date('2026-12-13T10:00:00Z');
+    const { calls, query } = fakeQuery([{ sangam_id: 'SGM-2026-0001', sangam_id_assigned_at: assignedAt }]);
+    await expect(new PgQrUnitOfWork(query).findSangamId(PARTICIPANT)).resolves.toEqual({ sangamId: 'SGM-2026-0001', assignedAt });
+    expect(calls[0]?.text).toContain('FROM participants WHERE id = $1');
+    expect(calls[0]?.params).toEqual([PARTICIPANT]);
+    await expect(new PgQrUnitOfWork(fakeQuery([]).query).findSangamId(PARTICIPANT)).resolves.toBeNull();
+  });
+
   it('locks eligible participants without a credential for the backfill', async () => {
     const { calls, query } = fakeQuery([{ id: PARTICIPANT }]);
     await expect(new PgQrUnitOfWork(query).lockEligibleWithoutCredential(EDITION)).resolves.toEqual([PARTICIPANT]);

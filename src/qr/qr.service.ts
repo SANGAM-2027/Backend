@@ -5,11 +5,19 @@ import { inTransaction } from '../http/persistence-errors.js';
 import { requestFingerprint } from '../idempotency/fingerprint.js';
 import { runIdempotent } from '../idempotency/idempotent.js';
 import { QrKeyring } from './qr-keyring.js';
-import type { CurrentQrQuery } from './qr.schemas.js';
+import type { CurrentQrQuery, OwnSangamIdQuery } from './qr.schemas.js';
 import { QrRepository, type DisplayCredentialRow } from './qr.repository.js';
 
 export const QR_SELF_READ = 'qr.self.read';
+export const PARTICIPANT_SELF_READ = 'participant.self.read';
 const BACKFILL_PERMISSION = 'eligibility.decide';
+
+export interface OwnSangamIdResponse {
+  participantId: string;
+  sangamId: string | null;
+  assignedAt: string | null;
+  status: 'assigned' | 'not_assigned';
+}
 
 export interface CurrentCredentialResponse {
   credentialId: string;
@@ -53,6 +61,36 @@ export class QrService {
         status: 'active',
         qrPayload: this.keyring.token(credential.id, credential.wrappedKey),
         issuedAt: credential.issuedAt.toISOString(),
+      },
+    };
+  }
+
+  /** Returns the Sangam ID of one of the caller's linked participants, or null before eligibility. */
+  async ownSangamId(input: { actor: Actor; query: OwnSangamIdQuery }): Promise<{ data: OwnSangamIdResponse }> {
+    if (!input.actor.permissions.has(PARTICIPANT_SELF_READ)) throw forbidden();
+    const { participantId, row } = await inTransaction(() =>
+      this.repository.transaction(async (unit) => {
+        const linked = await unit.linkedParticipantIds(input.actor.userId);
+        if (input.query.participantId === undefined && linked.length > 1) {
+          throw new ApiProblem(
+            409,
+            'MULTIPLE_PARTICIPANT_LINKS',
+            'Selection required',
+            'Choose which participant profile to show.',
+            [{ field: 'participantId', code: 'REQUIRED', message: 'Send this value to choose a profile.' }],
+          );
+        }
+        const participantId = selectParticipant(linked, input.query.participantId);
+        return { participantId, row: await unit.findSangamId(participantId) };
+      }),
+    );
+    if (!row) throw participantLinkRequired();
+    return {
+      data: {
+        participantId,
+        sangamId: row.sangamId,
+        assignedAt: row.assignedAt ? row.assignedAt.toISOString() : null,
+        status: row.sangamId ? 'assigned' : 'not_assigned',
       },
     };
   }

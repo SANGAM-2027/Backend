@@ -52,6 +52,14 @@ export const updateEventBodySchema = z
   })
   .strict();
 
+export const listPublicEventsQuerySchema = z
+  .object({
+    editionId: z.uuid(),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+    cursor: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).optional(),
+  })
+  .strict();
+
 export const editionParamsSchema = z.object({ editionId: z.uuid() }).strict();
 export const eventParamsSchema = z.object({ eventId: z.uuid() }).strict();
 
@@ -59,4 +67,5 @@ export type CreateEditionBody = z.infer<typeof createEditionBodySchema>;
 export type UpdateEditionBody = z.infer<typeof updateEditionBodySchema>;
 export type UpdateEventBody = z.infer<typeof updateEventBodySchema>;
 export type EditionParams = z.infer<typeof editionParamsSchema>;
+export type ListPublicEventsQuery = z.infer<typeof listPublicEventsQuerySchema>;
 export type EventParams = z.infer<typeof eventParamsSchema>;

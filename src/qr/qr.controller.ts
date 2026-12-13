@@ -12,10 +12,12 @@ import {
   backfillBodySchema,
   backfillParamsSchema,
   currentQrQuerySchema,
+  ownSangamIdQuerySchema,
   type BackfillParams,
   type CurrentQrQuery,
+  type OwnSangamIdQuery,
 } from './qr.schemas.js';
-import { QR_SELF_READ, QrService } from './qr.service.js';
+import { PARTICIPANT_SELF_READ, QR_SELF_READ, QrService } from './qr.service.js';
 
 @Controller('api/v1/participants/me/qr-credentials')
 export class ParticipantQrController {
@@ -28,6 +30,19 @@ export class ParticipantQrController {
   @RequirePermissions(QR_SELF_READ)
   async current(@Query(new ZodBodyPipe(currentQrQuerySchema)) query: CurrentQrQuery, @Req() request: ContextRequest) {
     return this.qr.currentCredential({ actor: requireAuthContext(request), query });
+  }
+}
+
+@Controller('api/v1/participants/me')
+export class ParticipantIdController {
+  constructor(private readonly qr: QrService) {}
+
+  @Get('id')
+  @Header('Cache-Control', 'no-store')
+  @UseGuards(AuthGuard, PermissionsGuard)
+  @RequirePermissions(PARTICIPANT_SELF_READ)
+  async ownId(@Query(new ZodBodyPipe(ownSangamIdQuerySchema)) query: OwnSangamIdQuery, @Req() request: ContextRequest) {
+    return this.qr.ownSangamId({ actor: requireAuthContext(request), query });
   }
 }
 

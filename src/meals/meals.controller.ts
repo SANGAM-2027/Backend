@@ -1,4 +1,4 @@
-import { Body, Controller, Header, HttpCode, Param, Patch, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { Response } from 'express';
 import { RequirePermissions } from '../auth/auth.decorators.js';
 import { AuthGuard, CsrfGuard, PermissionsGuard } from '../auth/auth.guard.js';
@@ -13,11 +13,15 @@ import {
   createMealServiceBodySchema,
   createStationBodySchema,
   issueEntitlementsBodySchema,
+  listMealServicesQuerySchema,
+  listStationsQuerySchema,
   mealServiceParamsSchema,
   updateMealServiceBodySchema,
   type CreateMealServiceBody,
   type CreateStationBody,
   type IssueEntitlementsBody,
+  type ListMealServicesQuery,
+  type ListStationsQuery,
   type MealServiceParams,
   type UpdateMealServiceBody,
 } from './meals.schemas.js';
@@ -26,6 +30,26 @@ import { ENTITLEMENT_ISSUE, MEAL_MANAGE, MealsService } from './meals.service.js
 @Controller('api/v1/organizer/meal-services')
 export class OrganizerMealsController {
   constructor(private readonly meals: MealsService) {}
+
+  @Get()
+  @Header('Cache-Control', 'no-store')
+  @UseGuards(AuthGuard, PermissionsGuard)
+  @RequirePermissions(MEAL_MANAGE)
+  async list(@Query(new ZodBodyPipe(listMealServicesQuerySchema)) query: ListMealServicesQuery, @Req() request: ContextRequest) {
+    return this.meals.listMealServices({ actor: requireAuthContext(request), query });
+  }
+
+  @Get(':mealServiceId/stations')
+  @Header('Cache-Control', 'no-store')
+  @UseGuards(AuthGuard, PermissionsGuard)
+  @RequirePermissions(MEAL_MANAGE)
+  async listStations(
+    @Param(new ZodBodyPipe(mealServiceParamsSchema)) params: MealServiceParams,
+    @Query(new ZodBodyPipe(listStationsQuerySchema)) query: ListStationsQuery,
+    @Req() request: ContextRequest,
+  ) {
+    return this.meals.listStations({ actor: requireAuthContext(request), mealServiceId: params.mealServiceId, query });
+  }
 
   @Post()
   @Header('Cache-Control', 'no-store')
