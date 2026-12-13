@@ -35,17 +35,30 @@ export function requireCsrf(request: Request): void {
   }
 }
 
+function resolveSameSite(): 'lax' | 'none' | 'strict' {
+  const raw = process.env.SESSION_COOKIE_SAME_SITE?.trim().toLowerCase();
+  if (raw === 'none' || raw === 'strict' || raw === 'lax') {
+    return raw;
+  }
+  return 'lax';
+}
+
 export function writeSessionCookies(
   response: Response,
   input: { sessionToken: string; csrfToken: string; maxAgeMs: number; secure: boolean },
 ): void {
-  const base = { secure: input.secure, sameSite: 'lax' as const, path: '/', maxAge: input.maxAgeMs };
+  const base = {
+    secure: input.secure,
+    sameSite: resolveSameSite(),
+    path: '/',
+    maxAge: input.maxAgeMs,
+  };
   response.cookie(SESSION_COOKIE_NAME, input.sessionToken, { ...base, httpOnly: true });
   response.cookie(CSRF_COOKIE_NAME, input.csrfToken, { ...base, httpOnly: false });
 }
 
 export function clearSessionCookies(response: Response, secure: boolean): void {
-  const base = { secure, sameSite: 'lax' as const, path: '/' };
+  const base = { secure, sameSite: resolveSameSite(), path: '/' };
   response.clearCookie(SESSION_COOKIE_NAME, { ...base, httpOnly: true });
   response.clearCookie(CSRF_COOKIE_NAME, { ...base, httpOnly: false });
 }
