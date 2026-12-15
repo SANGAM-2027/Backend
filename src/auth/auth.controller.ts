@@ -7,8 +7,11 @@ import { ZodBodyPipe } from '../http/zod-body.pipe.js';
 import { AuthFailure, RequirePermissions } from './auth.decorators.js';
 import { AuthGuard, CsrfGuard, PermissionsGuard } from './auth.guard.js';
 import { bootstrapBodySchema, emptyBodySchema, loginBodySchema, type BootstrapBody, type LoginBody } from './auth.schemas.js';
+import { CSRF_COOKIE_NAME } from './auth.constants.js';
 import { AuthService, type AuthContext } from './auth.service.js';
-import { clearSessionCookies, requireCsrf, sessionTokenFrom, writeSessionCookies } from './cookies.js';
+import { clearSessionCookies, readCookie, requireCsrf, sessionTokenFrom, writeSessionCookies } from './cookies.js';
+
+
 
 @Controller('api/v1/auth')
 export class AuthController {
@@ -32,7 +35,7 @@ export class AuthController {
       requestId: requestIdOf(request),
     });
     this.writeSession(response, result.session);
-    return { data: result.account };
+    return { data: result.account, csrfToken: result.session.csrfToken };
   }
 
   @Post('google')
@@ -50,7 +53,7 @@ export class AuthController {
       requestId: requestIdOf(request),
     });
     this.writeSession(response, result.session);
-    return { data: result.account };
+    return { data: result.account, csrfToken: result.session.csrfToken };
   }
 
   @Get('me')
@@ -59,7 +62,11 @@ export class AuthController {
   @UseGuards(AuthGuard, PermissionsGuard)
   @RequirePermissions('account.self.read')
   async me(@Req() request: Request & { authContext?: AuthContext }) {
-    return { data: await this.auth.readAccount(requireContext(request).userId) };
+    const csrfToken = readCookie(request.headers.cookie, CSRF_COOKIE_NAME);
+    return {
+      data: await this.auth.readAccount(requireContext(request).userId),
+      ...(csrfToken ? { csrfToken } : {}),
+    };
   }
 
   @Post('sessions/refresh')
@@ -77,7 +84,7 @@ export class AuthController {
     if (!token) throw unauthenticated('SESSION_INVALID');
     const session = await this.auth.refreshSession(token);
     this.writeSession(response, session);
-    return { data: { session: { expiresAt: session.expiresAt } } };
+    return { data: { session: { expiresAt: session.expiresAt } }, csrfToken: session.csrfToken };
   }
 
   @Delete('sessions/current')
