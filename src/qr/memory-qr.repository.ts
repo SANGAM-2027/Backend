@@ -2,7 +2,8 @@ import type { AuditStore } from '../audit/audit.store.js';
 import { MemoryAuditStore, MemoryDatabase, MemoryIdempotencyStore, type MemoryState } from '../database/memory-database.js';
 import type { IdempotencyStore } from '../idempotency/idempotency.store.js';
 import { MemoryQrCredentialStore, type QrCredentialStore } from './qr-credential.store.js';
-import { QrRepository, type DisplayCredentialRow, type QrUnitOfWork, type SangamIdRow } from './qr.repository.js';
+import { QrRepository, type DisplayCredentialRow, type ParticipantPassRow, type QrUnitOfWork, type SangamIdRow } from './qr.repository.js';
+
 
 /** In-memory persistence for unit and HTTP tests. Production uses PgQrRepository. */
 export class MemoryQrRepository extends QrRepository {
@@ -43,6 +44,39 @@ class MemoryQrUnit implements QrUnitOfWork {
     const row = this.state.participants.find((participant) => participant.id === participantId);
     return row ? { sangamId: row.sangamId, assignedAt: row.sangamIdAssignedAt } : null;
   }
+  async findParticipantPass(participantId: string, editionId: string): Promise<ParticipantPassRow> {
+    const participant = this.state.participants.find((item) => item.id === participantId);
+    const registration = this.state.registrations.find(
+      (item) => item.participantId === participantId && item.editionId === editionId,
+    );
+    const stateAny = this.state as unknown as {
+      eventRegistrations?: { participantId: string; participantRegistrationId: string; eventId: string; status: string }[];
+      events?: { id: string; displayName: string }[];
+    };
+    const enrolledIds = new Set(
+      (stateAny.eventRegistrations ?? [])
+        .filter(
+          (row) =>
+            row.participantId === participantId &&
+            (!registration || row.participantRegistrationId === registration.id) &&
+            row.status !== 'cancelled' &&
+            row.status !== 'withdrawn',
+        )
+        .map((row) => row.eventId),
+    );
+    const events = (stateAny.events ?? [])
+      .filter((ev) => enrolledIds.has(ev.id))
+      .map((ev) => ev.displayName);
+
+    return {
+      displayName: participant?.displayName ?? 'Participant',
+      sangamId: participant?.sangamId ?? null,
+      registrationReference: (registration as { registrationReference?: string } | undefined)?.registrationReference ?? null,
+
+      events,
+    };
+  }
+
 
   async listActiveCredentials(participantId: string): Promise<DisplayCredentialRow[]> {
     return this.state.qrCredentials

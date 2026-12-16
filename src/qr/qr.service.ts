@@ -24,7 +24,12 @@ export interface CurrentCredentialResponse {
   status: 'active';
   qrPayload: string;
   issuedAt: string;
+  displayName: string;
+  sangamId: string | null;
+  registrationReference: string | null;
+  events: string[];
 }
+
 
 export interface BackfillResponse {
   editionId: string;
@@ -45,14 +50,16 @@ export class QrService {
    */
   async currentCredential(input: { actor: Actor; query: CurrentQrQuery }): Promise<{ data: CurrentCredentialResponse }> {
     if (!input.actor.permissions.has(QR_SELF_READ)) throw forbidden();
-    const credential = await inTransaction(() =>
+    const { credential, pass } = await inTransaction(() =>
       this.repository.transaction(async (unit) => {
         const linked = await unit.linkedParticipantIds(input.actor.userId);
         const participantId = selectParticipant(linked, input.query.participantId);
         const credentials = (await unit.listActiveCredentials(participantId)).filter(
           (row) => input.query.editionId === undefined || row.editionId === input.query.editionId,
         );
-        return selectCredential(credentials);
+        const selected = selectCredential(credentials);
+        const pass = await unit.findParticipantPass(participantId, selected.editionId);
+        return { credential: selected, pass };
       }),
     );
     return {
@@ -61,9 +68,14 @@ export class QrService {
         status: 'active',
         qrPayload: this.keyring.token(credential.id, credential.wrappedKey),
         issuedAt: credential.issuedAt.toISOString(),
+        displayName: pass.displayName,
+        sangamId: pass.sangamId,
+        registrationReference: pass.registrationReference,
+        events: pass.events,
       },
     };
   }
+
 
   /** Returns the Sangam ID of one of the caller's linked participants, or null before eligibility. */
   async ownSangamId(input: { actor: Actor; query: OwnSangamIdQuery }): Promise<{ data: OwnSangamIdResponse }> {

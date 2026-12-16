@@ -18,6 +18,12 @@ export interface SangamIdRow {
   sangamId: string | null;
   assignedAt: Date | null;
 }
+export interface ParticipantPassRow {
+  displayName: string;
+  sangamId: string | null;
+  registrationReference: string | null;
+  events: string[];
+}
 
 export interface QrUnitOfWork {
   readonly idempotency: IdempotencyStore;
@@ -25,11 +31,12 @@ export interface QrUnitOfWork {
   readonly qrCredentials: QrCredentialStore;
   linkedParticipantIds(userId: string): Promise<string[]>;
   findSangamId(participantId: string): Promise<SangamIdRow | null>;
+  findParticipantPass(participantId: string, editionId: string): Promise<ParticipantPassRow>;
   listActiveCredentials(participantId: string): Promise<DisplayCredentialRow[]>;
   editionExists(editionId: string): Promise<boolean>;
-  /** Locks and returns eligible participants in the edition that have no active credential. */
   lockEligibleWithoutCredential(editionId: string): Promise<string[]>;
 }
+
 
 @Injectable()
 export abstract class QrRepository {
@@ -51,6 +58,40 @@ export class PgQrUnitOfWork implements QrUnitOfWork {
   readonly idempotency: IdempotencyStore;
   readonly audit: AuditStore;
   readonly qrCredentials: QrCredentialStore;
+  async findParticipantPass(participantId: string, editionId: string): Promise<ParticipantPassRow> {
+    const profileResult = await this.query<ParticipantPassSql>(
+      `SELECT p.display_name,
+              p.sangam_id,
+              r.registration_reference
+       FROM participants p
+       LEFT JOIN participant_registrations r
+         ON r.participant_id = p.id AND r.edition_id = $2
+       WHERE p.id = $1
+       ORDER BY r.submitted_at DESC NULLS LAST
+       LIMIT 1`,
+      [participantId, editionId],
+    );
+    const profile = profileResult.rows[0];
+
+    const eventsResult = await this.query<EnrolledEventSql>(
+      `SELECT DISTINCT e.display_name
+       FROM event_registrations er
+       JOIN events e ON e.id = er.event_id
+       WHERE er.participant_id = $1
+         AND e.edition_id = $2
+         AND er.status NOT IN ('cancelled', 'withdrawn')
+       ORDER BY e.display_name`,
+      [participantId, editionId],
+    );
+
+    return {
+      displayName: profile?.display_name ?? 'Participant',
+      sangamId: profile?.sangam_id ?? null,
+      registrationReference: profile?.registration_reference ?? null,
+      events: eventsResult.rows.map((row) => row.display_name),
+    };
+  }
+
 
   constructor(private readonly query: SqlQuery) {
     this.idempotency = new PgIdempotencyStore(query);
@@ -151,3 +192,13 @@ interface CredentialSql extends QueryResultRow {
   issued_at: Date;
   eligible: boolean;
 }
+interface ParticipantPassSql extends QueryResultRow {
+  display_name: string;
+  sangam_id: string | null;
+  registration_reference: string | null;
+}
+
+interface EnrolledEventSql extends QueryResultRow {
+  display_name: string;
+}
+
