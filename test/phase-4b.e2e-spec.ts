@@ -56,7 +56,7 @@ function websitePayload(email: string) {
     personal: { fullName: `Athlete ${email.split('@')[0]}`, email, phone: '+91 98765 43210', institution: 'City School', city: 'Pune', age: 19 },
     disability: { category: 'visual' },
     accessibility: { needs: ['screen-reader-material'] },
-    events: ['athletics'],
+    events: ['sprint'],
     emergencyContact: { name: 'Ravi Rao', relation: 'Parent', phone: '9876543210' },
     food: { preference: 'veg' },
     consent: { informationAccurate: true, medicalFitness: true, mediaConsent: true, dataProcessing: true },
@@ -172,9 +172,9 @@ describe('Phase 4B HTTP: registration listing, QR credentials, meals, and scanni
       .expect(201);
     const edition = created.body.data as { id: string; events: { id: string; key: string }[] };
     const organizer = await invite(server, admin, 'organizer', edition.id, 'lead');
-    const athletics = edition.events.find((event) => event.key === 'athletics')!;
+    const sprint = edition.events.find((event) => event.key === 'sprint')!;
     await organizer.agent
-      .patch(`/api/v1/organizer/events/${athletics.id}`)
+      .patch(`/api/v1/organizer/events/${sprint.id}`)
       .set('X-CSRF-Token', organizer.csrf)
       .send({ status: 'published', expectedStatus: 'draft' })
       .expect(200);
@@ -606,9 +606,9 @@ describe('Phase 4B HTTP: registration listing, QR credentials, meals, and scanni
         {
           id: expect.any(String),
           editionId,
-          key: 'athletics',
+          key: 'sprint',
           sportKey: 'athletics',
-          displayName: 'Athletics',
+          displayName: 'Sprint',
           registrationOpensAt: null,
           registrationClosesAt: null,
         },

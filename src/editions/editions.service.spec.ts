@@ -157,7 +157,7 @@ describe('EditionsService.updateEdition', () => {
 describe('EditionsService.updateEventStatus', () => {
   it('publishes a draft event and enforces the expected status', async () => {
     const { service, created, organizer } = await setup();
-    const event = created.body.data.events.find((item) => item.key === 'athletics')!;
+    const event = created.body.data.events.find((item) => item.key === 'sprint')!;
     const published = await service.updateEventStatus({
       actor: organizer,
       eventId: event.id,

@@ -50,7 +50,7 @@ function cookieValue(setCookie: string | string[] | undefined, name: string): st
   return row.split(';')[0]?.slice(name.length + 1) ?? '';
 }
 
-function websitePayload(email: string, events: string[] = ['athletics']) {
+function websitePayload(email: string, events: string[] = ['sprint']) {
   return {
     registrationType: 'individual',
     personal: {
@@ -179,7 +179,7 @@ describe('Phase 4A HTTP: editions, registration, invitations, eligibility', () =
       editionId: edition.id,
       sub: 'organizer-sub',
     });
-    for (const key of ['athletics', 'chess']) {
+    for (const key of ['sprint', 'chess']) {
       const event = edition.events.find((item: { key: string }) => item.key === key);
       await organizer.agent
         .patch(`/api/v1/organizer/events/${event.id}`)
@@ -264,7 +264,7 @@ describe('Phase 4A HTTP: editions, registration, invitations, eligibility', () =
     const read = await organizer.agent.get(`/api/v1/organizer/editions/${edition.id}`).expect(200);
     expect(read.body.data).toMatchObject({ status: 'active', version: 2 });
     const published = read.body.data.events.filter((event: { status: string }) => event.status === 'published');
-    expect(published.map((event: { key: string }) => event.key).sort()).toEqual(['athletics', 'chess']);
+    expect(published.map((event: { key: string }) => event.key).sort()).toEqual(['chess', 'sprint']);
 
     await admin.agent
       .patch(`/api/v1/organizer/editions/${edition.id}`)

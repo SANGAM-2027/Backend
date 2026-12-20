@@ -161,10 +161,10 @@ describe.skipIf(!DATABASE_URL)('Phase 4A repositories on PostgreSQL', () => {
       expect(events.map((event) => event.key).sort()).toEqual(EVENT_CATALOG.map((event) => event.key).sort());
       expect(events.find((event) => event.key === 'blind-cricket')?.sportKey).toBe('cricket');
 
-      const athletics = events.find((event) => event.key === 'athletics')!;
-      const lockedEvent = await editions.lockEvent(athletics.id);
+      const sprint = events.find((event) => event.key === 'sprint')!;
+      const lockedEvent = await editions.lockEvent(sprint.id);
       expect(lockedEvent).toMatchObject({ status: 'draft', editionStatus: 'draft' });
-      expect((await editions.updateEventStatus(athletics.id, 'published')).status).toBe('published');
+      expect((await editions.updateEventStatus(sprint.id, 'published')).status).toBe('published');
 
       const now = Date.now();
       const locked = await editions.lockEdition(edition!.id);
@@ -206,7 +206,7 @@ describe.skipIf(!DATABASE_URL)('Phase 4A repositories on PostgreSQL', () => {
 
       const registrations = new PgRegistrationsUnitOfWork(query);
       expect((await registrations.listActiveEditions()).map((row) => row.id)).toContain(edition!.id);
-      expect((await registrations.findEventsByKeys(edition!.id, ['athletics', 'chess'])).map((row) => row.status).sort()).toEqual([
+      expect((await registrations.findEventsByKeys(edition!.id, ['sprint', 'chess'])).map((row) => row.status).sort()).toEqual([
         'draft',
         'published',
       ]);
@@ -257,7 +257,7 @@ describe.skipIf(!DATABASE_URL)('Phase 4A repositories on PostgreSQL', () => {
           notes: null,
         });
         await registrations.insertNeedSelections(recordId, needs.map((need) => need.id));
-        await registrations.insertEventSelections(registrationId!, participantId, [athletics.id]);
+        await registrations.insertEventSelections(registrationId!, participantId, [sprint.id]);
         const candidate = await registrations.findDuplicateCandidate({
           editionId: edition!.id,
           email,
@@ -687,8 +687,8 @@ describe.skipIf(!DATABASE_URL)('Phase 5 schedules, results, and leaderboards on 
       });
       await editions.attachEvents(edition!.id, EVENT_CATALOG, organizerId);
       const events = await editions.listEvents(edition!.id);
-      const athletics = events.find((event) => event.key === 'athletics')!;
-      await editions.updateEventStatus(athletics.id, 'published');
+      const sprint = events.find((event) => event.key === 'sprint')!;
+      await editions.updateEventStatus(sprint.id, 'published');
 
       const service = new CompetitionService(
         new (class extends CompetitionRepository {
@@ -717,7 +717,7 @@ describe.skipIf(!DATABASE_URL)('Phase 5 schedules, results, and leaderboards on 
       });
       const schedule = await service.createSchedule({
         actor: organizer,
-        eventId: athletics.id,
+        eventId: sprint.id,
         body: createScheduleBodySchema.parse({
           scheduleKey: 'heat-1',
           title: 'Heat 1',
@@ -728,13 +728,13 @@ describe.skipIf(!DATABASE_URL)('Phase 5 schedules, results, and leaderboards on 
         }),
         requestId: 'req_phase5',
       });
-      expect(schedule).toMatchObject({ status: 'published', version: 1, eventKey: 'athletics' });
-      expect((await service.listPublicSchedules({ editionId: edition!.id, eventId: athletics.id })).schedules).toHaveLength(1);
+      expect(schedule).toMatchObject({ status: 'published', version: 1, eventKey: 'sprint' });
+      expect((await service.listPublicSchedules({ editionId: edition!.id, eventId: sprint.id })).schedules).toHaveLength(1);
 
       const unit = new PgCompetitionUnitOfWork(query);
       const first = await unit.insertFixture({
         editionId: edition!.id,
-        eventId: athletics.id,
+        eventId: sprint.id,
         scheduleId: schedule.scheduleId,
         venueId: court.venueId,
         fixtureKey: 'ath-1',
@@ -751,7 +751,7 @@ describe.skipIf(!DATABASE_URL)('Phase 5 schedules, results, and leaderboards on 
       });
       const second = await unit.insertFixture({
         editionId: edition!.id,
-        eventId: athletics.id,
+        eventId: sprint.id,
         scheduleId: null,
         venueId: null,
         fixtureKey: 'ath-2',
@@ -795,7 +795,7 @@ describe.skipIf(!DATABASE_URL)('Phase 5 schedules, results, and leaderboards on 
          FROM event_standings
          WHERE event_id = $1
          ORDER BY points DESC, (score_for - score_against) DESC, score_for DESC, wins DESC, institution_name ASC, institution_key ASC`,
-        [athletics.id],
+        [sprint.id],
       );
       const ranked = rankStandings(
         stored.rows.map((row) => ({

@@ -243,5 +243,12 @@ describe('MVP migration files', () => {
     }
     expect(seed).not.toContain("'carrom'");
     expect(seed).toContain('pending-out-of-band-provisioning');
+
+    const sangam27 = await readFile(join(directory, '0006_sangam27_events.sql'), 'utf8');
+    for (const key of ['sprint', 'javelin-throw', 'long-jump', 'shotput']) {
+      expect(sangam27).toContain(`'${key}'`);
+    }
+    expect(sangam27).toContain('ON CONFLICT (edition_id, event_key) DO NOTHING');
+    expect(sangam27).toMatch(/event_key IN \('athletics', 'basketball'\)/);
   });
 });

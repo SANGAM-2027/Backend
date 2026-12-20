@@ -147,7 +147,7 @@ describe('Phase 5 HTTP: schedules, results, and leaderboards', () => {
     const edition = created.body.data as { id: string; events: { id: string; key: string }[] };
     const organizer = await invite(server, admin, 'organizer', edition.id, 'lead');
     const volunteer = await invite(server, organizer, 'volunteer', edition.id, 'scan');
-    for (const key of ['athletics', 'cricket']) {
+    for (const key of ['sprint', 'cricket']) {
       const event = edition.events.find((item) => item.key === key);
       await organizer.agent
         .patch(`/api/v1/organizer/events/${event?.id}`)
@@ -155,7 +155,7 @@ describe('Phase 5 HTTP: schedules, results, and leaderboards', () => {
         .send({ status: 'published', expectedStatus: 'draft' })
         .expect(200);
     }
-    return { server, admin, organizer, volunteer, editionId: edition.id, athleticsId: edition.events.find((item) => item.key === 'athletics')!.id };
+    return { server, admin, organizer, volunteer, editionId: edition.id, sprintId: edition.events.find((item) => item.key === 'sprint')!.id };
   }
 
   it('rejects unknown fields and callers who cannot manage the edition', async () => {
@@ -194,7 +194,7 @@ describe('Phase 5 HTTP: schedules, results, and leaderboards', () => {
   });
 
   it('publishes a schedule, finalizes results, and returns a stable leaderboard', async () => {
-    const { server, organizer, editionId, athleticsId } = await openMeet();
+    const { server, organizer, editionId, sprintId } = await openMeet();
     const venue = await organizer.agent
       .post('/api/v1/organizer/venues')
       .set('X-CSRF-Token', organizer.csrf)
@@ -206,7 +206,7 @@ describe('Phase 5 HTTP: schedules, results, and leaderboards', () => {
       .send({ editionId, venueKey: 'court-1', displayName: 'Court 1', kind: 'court', parentVenueId: venue.body.data.venueId })
       .expect(201);
     const schedule = await organizer.agent
-      .post(`/api/v1/organizer/events/${athleticsId}/schedules`)
+      .post(`/api/v1/organizer/events/${sprintId}/schedules`)
       .set('X-CSRF-Token', organizer.csrf)
       .send({
         scheduleKey: 'heat-1',
@@ -235,7 +235,7 @@ describe('Phase 5 HTTP: schedules, results, and leaderboards', () => {
     const fixtureIds: string[] = [];
     for (const side of sides) {
       const created = await organizer.agent
-        .post(`/api/v1/organizer/events/${athleticsId}/fixtures`)
+        .post(`/api/v1/organizer/events/${sprintId}/fixtures`)
         .set('X-CSRF-Token', organizer.csrf)
         .send({
           fixtureKey: side.fixtureKey,
@@ -264,7 +264,7 @@ describe('Phase 5 HTTP: schedules, results, and leaderboards', () => {
       .expect(200);
     expect(provisional.body.data).toMatchObject({ status: 'in_progress', version: 2, standings: null });
     const empty = await request(server as Parameters<typeof request>[0])
-      .get(`/api/v1/editions/${editionId}/leaderboards/events/${athleticsId}`)
+      .get(`/api/v1/editions/${editionId}/leaderboards/events/${sprintId}`)
       .expect(200);
     expect(empty.body.data.rankings).toEqual([]);
 
@@ -285,7 +285,7 @@ describe('Phase 5 HTTP: schedules, results, and leaderboards', () => {
       .expect(200);
 
     const board = await request(server as Parameters<typeof request>[0])
-      .get(`/api/v1/editions/${editionId}/leaderboards/events/${athleticsId}`)
+      .get(`/api/v1/editions/${editionId}/leaderboards/events/${sprintId}`)
       .expect(200);
     expect(board.body.data.rankings.map((row: { rank: number; institutionName: string; points: number }) => [row.rank, row.institutionName, row.points])).toEqual([
       [1, 'City School', 3],

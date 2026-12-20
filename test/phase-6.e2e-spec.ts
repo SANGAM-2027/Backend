@@ -25,7 +25,7 @@ function websitePayload(email: string) {
   return {
     registrationType: 'individual',
     personal: { fullName: 'Asha Rao', email, phone: '+91 98765 43210', institution: 'City School', city: 'Pune', age: 19 },
-    events: ['athletics'],
+    events: ['sprint'],
     emergencyContact: { name: 'Ravi Rao', relation: 'Parent', phone: '9876543210' },
     food: { preference: 'veg' },
     consent: { informationAccurate: true, medicalFitness: true, mediaConsent: true, dataProcessing: true },
