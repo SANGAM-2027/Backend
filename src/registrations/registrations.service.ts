@@ -84,12 +84,16 @@ export class RegistrationsService {
     const eventIds = await this.resolveEvents(unit, editionId, payload.events, now);
 
     const needTypes = await unit.findNeedTypes(payload.accessibility.needs);
-    const foodTypeId = await unit.findFoodPreferenceType(payload.food.preference);
+    const foodTypeId = payload.food ? await unit.findFoodPreferenceType(payload.food.preference) : null;
     const consentTypes = await unit.findCurrentConsentTypes(
       CONSENT_FIELDS.map((item) => item.key),
       now,
     );
-    if (needTypes.length !== payload.accessibility.needs.length || !foodTypeId || consentTypes.length !== CONSENT_FIELDS.length) {
+    if (
+      needTypes.length !== payload.accessibility.needs.length ||
+      (payload.food && !foodTypeId) ||
+      consentTypes.length !== CONSENT_FIELDS.length
+    ) {
       this.logger.error('Registration lookup catalogs are not seeded.');
       throw registrationUnavailable();
     }
@@ -130,7 +134,9 @@ export class RegistrationsService {
     await unit.insertPendingEligibility(registrationId, participantId);
     await unit.insertSubmittedHistory(registrationId, requestId);
     await unit.insertEmergencyContact(registrationId, payload.emergencyContact);
-    await unit.insertFoodPreference(registrationId, foodTypeId, payload.food.other ?? null);
+    if (payload.food && foodTypeId) {
+      await unit.insertFoodPreference(registrationId, foodTypeId, payload.food.other ?? null);
+    }
     await unit.insertConsents(
       registrationId,
       participantId,

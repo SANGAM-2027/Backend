@@ -102,7 +102,8 @@ export const websiteRegistrationSchema = z
         preference: z.enum(['veg', 'non-veg', 'jain', 'other']),
         other: text(500).optional(),
       })
-      .strict(),
+      .strict()
+      .optional(),
     consent: z
       .object({
         informationAccurate: z.boolean(),
@@ -117,7 +118,7 @@ export const websiteRegistrationSchema = z
     if (body.disability?.category === 'other' && !body.disability.categoryOther) {
       ctx.addIssue({ code: 'custom', path: ['disability', 'categoryOther'], message: 'Describe the disability category.' });
     }
-    if (body.food.preference === 'other' && !body.food.other) {
+    if (body.food?.preference === 'other' && !body.food.other) {
       ctx.addIssue({ code: 'custom', path: ['food', 'other'], message: 'Describe the food preference.' });
     }
     if (!body.consent.informationAccurate) {

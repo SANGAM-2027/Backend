@@ -117,6 +117,24 @@ describe('RegistrationsService.submitWebsite', () => {
     expect(state().audits.map((entry) => entry.action)).toEqual(['registration.submitted']);
   });
 
+  it('stores a registration without a food preference when the form omits it', async () => {
+    const { service, state } = setup();
+    const { food: _food, ...payload } = websitePayload();
+    expect(websiteRegistrationSchema.safeParse(payload).success).toBe(true);
+
+    const result = await service.submitWebsite({ payload, idempotencyKey: 'key-no-food', requestId: 'r' });
+
+    expect(result.status).toBe(201);
+    expect(state().registrations).toHaveLength(1);
+    expect(state().foodPreferences).toHaveLength(0);
+  });
+
+  it('still stores a food preference sent by an older client', async () => {
+    const { service, state } = setup();
+    await service.submitWebsite({ payload: websitePayload(), idempotencyKey: 'key-food', requestId: 'r' });
+    expect(state().foodPreferences).toEqual([expect.objectContaining({ preferenceKey: 'veg' })]);
+  });
+
   it('replays the same key and body without a second registration', async () => {
     const { service, state } = setup();
     const first = await service.submitWebsite({ payload: websitePayload(), idempotencyKey: 'key-1', requestId: 'r' });
