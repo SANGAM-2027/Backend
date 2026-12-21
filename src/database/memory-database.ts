@@ -227,6 +227,16 @@ export interface MemoryScanAttempt {
   receivedAt: Date;
 }
 
+export interface MemoryAnnouncement {
+  id: string;
+  message: string;
+  isActive: boolean;
+  expiresAt: Date | null;
+  createdByUserId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 export interface MemoryState {
   sports: string[];
   needTypes: string[];
@@ -260,6 +270,7 @@ export interface MemoryState {
   standings: MemoryStanding[];
   sangamIdCounters: Record<number, number>;
   invitations: MemoryInvitation[];
+  announcements: MemoryAnnouncement[];
   idempotency: { scope: string; actorUserId: string | null; key: string; fingerprintHex: string; status: number; body: unknown }[];
   audits: AuditEntry[];
 }
@@ -305,6 +316,7 @@ function seededState(): MemoryState {
     standings: [],
     sangamIdCounters: {},
     invitations: [],
+    announcements: [],
     idempotency: [],
     audits: [],
   };

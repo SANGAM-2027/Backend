@@ -42,6 +42,17 @@ Administrators cannot open registration, publish events, or invite volunteers. O
 
 Migration `0004` adds the Sangam ID counter and the administrator-only `eligibility.decide` permission. Run `npm run migrate` before using these routes against PostgreSQL.
 
+## Announcements
+
+The website's marquee bar reads `GET /api/v1/announcements/active` (public, no session): switched-on announcements whose `expiresAt` is unset or in the future, newest first, at most 10. Administrators (`system.manage`) manage them:
+
+- `GET /api/v1/admin/announcements`: the newest 100, each with `status` `active`, `inactive`, or `expired`.
+- `POST /api/v1/admin/announcements`: `message` (one line, trimmed, 1–280 characters), optional `isActive` (default `true`) and `expiresAt` (future, with offset).
+- `PATCH /api/v1/admin/announcements/{announcementId}`: any of `message`, `isActive`, `expiresAt` (`null` clears it).
+- `DELETE /api/v1/admin/announcements/{announcementId}`: `204`.
+
+Writes need `X-CSRF-Token` and are audited without the message text. Migration `0007` creates the `announcements` table.
+
 ## Database integration test
 
 `npm run test:db` runs every Phase 4A and 4B repository (eligibility listing, QR credentials, meal services, entitlements, volunteers, scanner) against the PostgreSQL in `Backend/.env` (it is skipped when `DATABASE_URL` is unset). All writes, including migration `0004` when it is not applied yet, run in transactions that are rolled back, and the test checks the row counts afterwards. The cross-connection counter test runs only once `0004` has been applied.
@@ -82,6 +93,7 @@ src/
   registrations/          website POST /registrations, Sangam ID format and reference generator
   eligibility/            administrator eligibility decisions and sequential Sangam ID assignment
   invitations/            one-time organizer and volunteer invitations
+  announcements/          site-wide marquee announcements: public active list, administrator management
   idempotency/            Idempotency-Key replay store and request fingerprints
   audit/                  audit_logs writer
   http/                   problem documents, Zod pipes, website {message} errors, CORS and proxy setup

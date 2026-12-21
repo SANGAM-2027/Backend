@@ -1,6 +1,7 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_FILTER } from '@nestjs/core';
+import { AnnouncementsModule } from './announcements/announcements.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { CompetitionModule } from './competition/competition.module.js';
 import { validateEnv } from './config/env.js';
@@ -40,6 +41,7 @@ import { VolunteersModule } from './volunteers/volunteers.module.js';
     VolunteersModule,
     ScannerModule,
     CompetitionModule,
+    AnnouncementsModule,
   ],
   providers: [{ provide: APP_FILTER, useClass: ProblemFilter }],
 })

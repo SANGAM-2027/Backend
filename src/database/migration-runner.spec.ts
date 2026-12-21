@@ -250,5 +250,10 @@ describe('MVP migration files', () => {
     }
     expect(sangam27).toContain('ON CONFLICT (edition_id, event_key) DO NOTHING');
     expect(sangam27).toMatch(/event_key IN \('athletics', 'basketball'\)/);
+
+    const announcements = await readFile(join(directory, '0007_announcements.sql'), 'utf8');
+    expect(announcements).toContain('CREATE TABLE announcements');
+    expect(announcements).toContain('message varchar(280) NOT NULL');
+    expect(announcements).toContain('REFERENCES users (id) ON DELETE SET NULL');
   });
 });
