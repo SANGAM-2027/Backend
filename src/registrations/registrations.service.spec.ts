@@ -162,6 +162,28 @@ describe('RegistrationsService.submitWebsite', () => {
     expect(state().foodPreferences).toHaveLength(0);
   });
 
+  it('stores registrations without disability or accessibility details when the form omits them', async () => {
+    const { service, state, editionId } = setup();
+    setAccess(state(), editionId, { team: true });
+    const { disability: _disability, accessibility: _accessibility, ...individual } = websitePayload();
+    const { disability: _d, accessibility: _a, ...team } = teamPayload();
+    const teamWithoutMemberCategories = {
+      ...team,
+      personal: { ...team.personal, email: 'captain@example.org' },
+      team: { name: team.team!.name, members: team.team!.members.map(({ name, age }) => ({ name, age })) },
+    };
+    for (const payload of [individual, teamWithoutMemberCategories]) {
+      expect(websiteRegistrationSchema.safeParse(payload).success).toBe(true);
+    }
+
+    expect((await service.submitWebsite({ payload: individual, idempotencyKey: 'key-no-access', requestId: 'r' })).status).toBe(201);
+    expect(
+      (await service.submitWebsite({ payload: teamWithoutMemberCategories, idempotencyKey: 'key-no-access-team', requestId: 'r' })).status,
+    ).toBe(201);
+    expect(state().registrations).toHaveLength(2);
+    expect(state().accessibilityRecords).toHaveLength(0);
+  });
+
   it('still stores a food preference sent by an older client', async () => {
     const { service, state } = setup();
     await service.submitWebsite({ payload: websitePayload(), idempotencyKey: 'key-food', requestId: 'r' });
@@ -310,7 +332,6 @@ describe('websiteRegistrationSchema', () => {
   it('enforces individual-athlete rules and required consents', () => {
     const invalid: unknown[] = [
       websitePayload({ events: [] }),
-      websitePayload({ disability: undefined }),
       websitePayload({ consent: { informationAccurate: true, medicalFitness: false, mediaConsent: true, dataProcessing: true } }),
       websitePayload({ consent: { informationAccurate: true, medicalFitness: true, mediaConsent: true, dataProcessing: false } }),
       websitePayload({ events: ['athletics', 'athletics'] }),

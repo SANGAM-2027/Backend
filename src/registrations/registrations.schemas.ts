@@ -70,7 +70,8 @@ export const websiteRegistrationSchema = z
         needs: uniqueList(z.enum(ACCESSIBILITY_NEEDS), ACCESSIBILITY_NEEDS.length),
         notes: text(2000).optional(),
       })
-      .strict(),
+      .strict()
+      .optional(),
     events: uniqueList(z.string().regex(/^[a-z0-9-]{1,80}$/), 20),
     team: z
       .object({
@@ -81,7 +82,7 @@ export const websiteRegistrationSchema = z
               .object({
                 name: text(200),
                 age: z.number().int().min(0).max(150).nullable(),
-                disabilityCategory: z.union([z.enum(DISABILITY_CATEGORIES), z.literal('')]),
+                disabilityCategory: z.union([z.enum(DISABILITY_CATEGORIES), z.literal('')]).optional(),
               })
               .strict(),
           )
@@ -129,11 +130,9 @@ export const websiteRegistrationSchema = z
       ctx.addIssue({ code: 'custom', path: ['consent', 'dataProcessing'], message: 'Agree to the use of your data.' });
     }
     const type = body.registrationType;
-    // Mirrors the website form: athletes give disability details, pick events, and confirm fitness.
+    // Mirrors the website form: athletes pick events and confirm fitness. Disability and
+    // accessibility details are optional; the form no longer asks for them.
     if (type === 'individual' || type === 'team') {
-      if (!body.disability) {
-        ctx.addIssue({ code: 'custom', path: ['disability'], message: 'Choose a disability category.' });
-      }
       if (body.events.length === 0) {
         ctx.addIssue({ code: 'custom', path: ['events'], message: 'Choose at least one event.' });
       }

@@ -84,14 +84,16 @@ export class RegistrationsService {
     }
     const eventIds = await this.resolveEvents(unit, editionId, payload.events, now);
 
-    const needTypes = await unit.findNeedTypes(payload.accessibility.needs);
+    const needs = payload.accessibility?.needs ?? [];
+    const accessibilityNotes = payload.accessibility?.notes ?? null;
+    const needTypes = await unit.findNeedTypes(needs);
     const foodTypeId = payload.food ? await unit.findFoodPreferenceType(payload.food.preference) : null;
     const consentTypes = await unit.findCurrentConsentTypes(
       CONSENT_FIELDS.map((item) => item.key),
       now,
     );
     if (
-      needTypes.length !== payload.accessibility.needs.length ||
+      needTypes.length !== needs.length ||
       (payload.food && !foodTypeId) ||
       consentTypes.length !== CONSENT_FIELDS.length
     ) {
@@ -152,7 +154,7 @@ export class RegistrationsService {
       })),
     );
 
-    if (payload.disability || payload.accessibility.needs.length > 0 || payload.accessibility.notes) {
+    if (payload.disability || needs.length > 0 || accessibilityNotes) {
       // The UDID is validated but not stored: its column requires encryption at rest, and no key exists yet.
       const recordId = await unit.insertAccessibilityRecord({
         participantId,
@@ -160,7 +162,7 @@ export class RegistrationsService {
         category: payload.disability?.category ?? null,
         categoryOther: payload.disability?.categoryOther ?? null,
         assistiveDevices: payload.disability?.assistiveDevices ?? null,
-        notes: payload.accessibility.notes ?? null,
+        notes: accessibilityNotes,
       });
       await unit.insertNeedSelections(
         recordId,
