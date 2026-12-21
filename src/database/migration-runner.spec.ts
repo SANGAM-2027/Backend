@@ -255,5 +255,11 @@ describe('MVP migration files', () => {
     expect(announcements).toContain('CREATE TABLE announcements');
     expect(announcements).toContain('message varchar(280) NOT NULL');
     expect(announcements).toContain('REFERENCES users (id) ON DELETE SET NULL');
+
+    const access = await readFile(join(directory, '0008_registration_type_access.sql'), 'utf8');
+    expect(access).toContain('CREATE TABLE registration_type_access');
+    expect(access).toContain('PRIMARY KEY (edition_id, registration_type)');
+    expect(access).toContain("registration_type IN ('individual', 'team', 'escort', 'official', 'volunteer')");
+    expect(access).not.toMatch(/\bINSERT\b|\bUPDATE\b|\bDELETE FROM\b/);
   });
 });

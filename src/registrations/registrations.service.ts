@@ -6,12 +6,11 @@ import { inTransaction } from '../http/persistence-errors.js';
 import { requestFingerprint } from '../idempotency/fingerprint.js';
 import { runIdempotent } from '../idempotency/idempotent.js';
 import { generateRegistrationReference } from './identifiers.js';
+import { isRegistrationTypeOpen, isWindowOpen } from './registration-types.js';
 import type { WebsiteRegistration } from './registrations.schemas.js';
 import { RegistrationsRepository, type RegistrationsUnitOfWork } from './registrations.repository.js';
 
 export const WEBSITE_PAYLOAD_VERSION = 'website-v1';
-
-const OPEN_REGISTRATION_TYPES = new Set(['individual']);
 
 const CONSENT_FIELDS = [
   { key: 'accuracy', field: 'informationAccurate', given: 'acknowledged' },
@@ -44,14 +43,6 @@ export class RegistrationsService {
     requestId: string;
   }): Promise<WebsiteRegistrationResult> {
     if (!this.config.get('PUBLIC_REGISTRATION_ENABLED', { infer: true })) throw registrationUnavailable();
-    if (!OPEN_REGISTRATION_TYPES.has(input.payload.registrationType)) {
-      throw new ApiProblem(
-        422,
-        'DOMAIN_RULE_VIOLATION',
-        'Registration type not open',
-        'Online registration is open for individual athletes only. Contact the organisers to register.',
-      );
-    }
     const fingerprint = requestFingerprint(input.payload);
     const result = await inTransaction(() =>
       this.repository.transaction((unit) =>
@@ -81,6 +72,16 @@ export class RegistrationsService {
   ): Promise<{ id: string; reference: string }> {
     const now = new Date();
     const editionId = await this.openEdition(unit, now);
+    const type = payload.registrationType;
+    if (!isRegistrationTypeOpen(type, await unit.findRegistrationTypeAccess(editionId, type))) {
+      throw new ApiProblem(
+        422,
+        'REGISTRATION_TYPE_CLOSED',
+        'Registration type closed',
+        'Registration for this type is not open right now. Choose another type, or check back later.',
+        [{ field: 'registrationType', code: 'REGISTRATION_TYPE_CLOSED', message: 'This registration type is closed.' }],
+      );
+    }
     const eventIds = await this.resolveEvents(unit, editionId, payload.events, now);
 
     const needTypes = await unit.findNeedTypes(payload.accessibility.needs);
@@ -123,6 +124,8 @@ export class RegistrationsService {
         age: payload.personal.age,
         gender: payload.personal.gender ?? null,
         institution: payload.personal.institution,
+        teamName: payload.team?.name ?? null,
+        accompanyingName: payload.accompanying ?? null,
         payloadVersion: WEBSITE_PAYLOAD_VERSION,
       });
     }
@@ -132,6 +135,9 @@ export class RegistrationsService {
     }
 
     await unit.insertPendingEligibility(registrationId, participantId);
+    const memberParticipantIds = payload.team
+      ? await this.persistTeam(unit, registrationId, participantId, payload.team)
+      : [];
     await unit.insertSubmittedHistory(registrationId, requestId);
     await unit.insertEmergencyContact(registrationId, payload.emergencyContact);
     if (payload.food && foodTypeId) {
@@ -161,7 +167,9 @@ export class RegistrationsService {
         needTypes.map((type) => type.id),
       );
     }
-    await unit.insertEventSelections(registrationId, participantId, eventIds);
+    for (const id of [participantId, ...memberParticipantIds]) {
+      await unit.insertEventSelections(registrationId, id, eventIds);
+    }
 
     const candidate = await unit.findDuplicateCandidate({
       editionId,
@@ -189,20 +197,48 @@ export class RegistrationsService {
       changeSummary: {
         registrationType: payload.registrationType,
         eventCount: eventIds.length,
+        teamMemberCount: memberParticipantIds.length,
         duplicateReviewOpened: candidate !== null,
       },
     });
     return { id: registrationId, reference };
   }
 
+  /**
+   * Each roster member gets their own participant profile and pending eligibility, linked to the
+   * captain's registration. Member disability categories are not stored until that is approved.
+   */
+  private async persistTeam(
+    unit: RegistrationsUnitOfWork,
+    registrationId: string,
+    captainParticipantId: string,
+    team: NonNullable<WebsiteRegistration['team']>,
+  ): Promise<string[]> {
+    const teamId = await unit.insertTeam({ registrationId, name: team.name, captainParticipantId });
+    const ids: string[] = [];
+    for (const [index, member] of team.members.entries()) {
+      const memberParticipantId = await unit.insertParticipant({
+        displayName: member.name,
+        email: null,
+        phone: null,
+        city: null,
+        gender: null,
+      });
+      const teamMemberId = await unit.insertTeamMember({
+        teamId,
+        participantId: memberParticipantId,
+        name: member.name,
+        age: member.age,
+        sortOrder: index,
+      });
+      await unit.insertPendingEligibility(registrationId, memberParticipantId, teamMemberId);
+      ids.push(memberParticipantId);
+    }
+    return ids;
+  }
+
   private async openEdition(unit: RegistrationsUnitOfWork, now: Date): Promise<string> {
-    const open = (await unit.listActiveEditions()).filter(
-      (edition) =>
-        edition.registrationOpensAt !== null &&
-        edition.registrationClosesAt !== null &&
-        edition.registrationOpensAt <= now &&
-        now < edition.registrationClosesAt,
-    );
+    const open = (await unit.listActiveEditions()).filter((edition) => isWindowOpen(edition, now));
     if (open.length === 0) {
       throw new ApiProblem(422, 'REGISTRATION_CLOSED', 'Registration closed', 'Registration is closed.');
     }

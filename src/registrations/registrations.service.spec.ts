@@ -39,6 +39,39 @@ function websitePayload(overrides: Partial<WebsiteRegistration> = {}): WebsiteRe
   };
 }
 
+function teamPayload(): WebsiteRegistration {
+  return websitePayload({
+    registrationType: 'team',
+    team: {
+      name: 'Pune Rockets',
+      members: [
+        { name: 'Kiran Shah', age: 17, disabilityCategory: 'locomotor' },
+        { name: 'Meera Iyer', age: null, disabilityCategory: '' },
+      ],
+    },
+  });
+}
+
+function escortPayload(): WebsiteRegistration {
+  const { disability: _disability, ...rest } = websitePayload({ registrationType: 'escort', events: [], accompanying: 'Asha Rao' });
+  return { ...rest, personal: { ...rest.personal, fullName: 'Ravi Rao', email: 'ravi@example.org' } };
+}
+
+function staffPayload(registrationType: 'official' | 'volunteer'): WebsiteRegistration {
+  const { disability: _disability, ...rest } = websitePayload({
+    registrationType,
+    events: registrationType === 'official' ? ['chess'] : [],
+    consent: { informationAccurate: true, medicalFitness: false, mediaConsent: false, dataProcessing: true },
+  });
+  return { ...rest, personal: { ...rest.personal, email: `${registrationType}@example.org` } };
+}
+
+function setAccess(state: MemoryDatabase['state'], editionId: string, switches: Record<string, boolean>): void {
+  for (const [registrationType, isOpen] of Object.entries(switches)) {
+    state.registrationTypeAccess.push({ editionId, registrationType, isOpen, updatedByUserId: null, updatedAt: new Date() });
+  }
+}
+
 function seedOpenEdition(database: MemoryDatabase, options: { open?: boolean } = {}): string {
   const now = Date.now();
   const id = randomUUID();
@@ -179,12 +212,68 @@ describe('RegistrationsService.submitWebsite', () => {
       await problem(service.submitWebsite({ payload: websitePayload({ events: ['swimming'] }), idempotencyKey: null, requestId: 'r' })),
     ).toMatchObject({ status: 422, code: 'EVENT_NOT_AVAILABLE' });
     expect(
-      await problem(
-        service.submitWebsite({ payload: websitePayload({ registrationType: 'team' }), idempotencyKey: null, requestId: 'r' }),
-      ),
-    ).toMatchObject({ status: 422, code: 'DOMAIN_RULE_VIOLATION' });
+      await problem(service.submitWebsite({ payload: teamPayload(), idempotencyKey: null, requestId: 'r' })),
+    ).toMatchObject({ status: 422, code: 'REGISTRATION_TYPE_CLOSED' });
     expect(state().registrations).toHaveLength(0);
     expect(state().participants).toHaveLength(0);
+  });
+
+  it('keeps only individual open by default and follows the stored switch for each type', async () => {
+    const { service, state, editionId } = setup();
+    for (const payload of [teamPayload(), escortPayload(), staffPayload('official'), staffPayload('volunteer')]) {
+      expect(await problem(service.submitWebsite({ payload, idempotencyKey: null, requestId: 'r' }))).toMatchObject({
+        status: 422,
+        code: 'REGISTRATION_TYPE_CLOSED',
+      });
+    }
+
+    setAccess(state(), editionId, { individual: false, official: true, volunteer: true });
+    expect(await problem(service.submitWebsite({ payload: websitePayload(), idempotencyKey: null, requestId: 'r' }))).toMatchObject({
+      code: 'REGISTRATION_TYPE_CLOSED',
+    });
+    for (const type of ['official', 'volunteer'] as const) {
+      const result = await service.submitWebsite({ payload: staffPayload(type), idempotencyKey: null, requestId: 'r' });
+      expect(result.status).toBe(201);
+    }
+    expect(state().registrations.map((row) => row.registrationType)).toEqual(['official', 'volunteer']);
+  });
+
+  it('stores a team with a profile, pending eligibility, and event selections for every member', async () => {
+    const { service, state, editionId } = setup();
+    setAccess(state(), editionId, { team: true });
+    const result = await service.submitWebsite({ payload: teamPayload(), idempotencyKey: 'team-1', requestId: 'r' });
+    expect(result.status).toBe(201);
+
+    const [registration] = state().registrations;
+    expect(registration).toMatchObject({ registrationType: 'team', teamName: 'Pune Rockets', accompanyingName: null });
+    expect(state().teams).toEqual([
+      expect.objectContaining({ registrationId: registration!.id, name: 'Pune Rockets', captainParticipantId: registration!.participantId }),
+    ]);
+    expect(state().teamMembers.map((row) => [row.name, row.age, row.sortOrder])).toEqual([
+      ['Kiran Shah', 17, 0],
+      ['Meera Iyer', null, 1],
+    ]);
+    expect(state().participants.map((row) => [row.displayName, row.email])).toEqual([
+      ['Asha Rao', 'asha@example.org'],
+      ['Kiran Shah', null],
+      ['Meera Iyer', null],
+    ]);
+    const memberIds = state().teamMembers.map((row) => row.id);
+    expect(state().eligibility.map((row) => [row.status, row.teamMemberId ?? null])).toEqual([
+      ['pending', null],
+      ['pending', memberIds[0]],
+      ['pending', memberIds[1]],
+    ]);
+    expect(state().eventRegistrations).toHaveLength(3);
+    expect(state().audits[0]?.changeSummary).toMatchObject({ registrationType: 'team', teamMemberCount: 2 });
+  });
+
+  it('stores the participant an escort accompanies', async () => {
+    const { service, state, editionId } = setup();
+    setAccess(state(), editionId, { escort: true });
+    await service.submitWebsite({ payload: escortPayload(), idempotencyKey: null, requestId: 'r' });
+    expect(state().registrations[0]).toMatchObject({ registrationType: 'escort', accompanyingName: 'Asha Rao', teamName: null });
+    expect(state().eventRegistrations).toHaveLength(0);
   });
 
   it('fails closed when two editions are open or public registration is disabled', async () => {
@@ -227,6 +316,22 @@ describe('websiteRegistrationSchema', () => {
       websitePayload({ events: ['athletics', 'athletics'] }),
       websitePayload({ food: { preference: 'other' } }),
       { ...websitePayload(), personal: { ...websitePayload().personal, phone: '12345' } },
+    ];
+    for (const body of invalid) expect(websiteRegistrationSchema.safeParse(body).success).toBe(false);
+  });
+
+  it('accepts each website registration type and enforces its own fields', () => {
+    for (const body of [teamPayload(), escortPayload(), staffPayload('official'), staffPayload('volunteer')]) {
+      expect(websiteRegistrationSchema.safeParse(body).success).toBe(true);
+    }
+    const invalid: unknown[] = [
+      { ...teamPayload(), team: undefined },
+      { ...teamPayload(), events: [] },
+      { ...escortPayload(), accompanying: undefined },
+      { ...escortPayload(), events: ['chess'] },
+      { ...staffPayload('volunteer'), events: ['chess'] },
+      { ...staffPayload('official'), accompanying: 'Asha Rao' },
+      { ...websitePayload(), team: teamPayload().team },
     ];
     for (const body of invalid) expect(websiteRegistrationSchema.safeParse(body).success).toBe(false);
   });

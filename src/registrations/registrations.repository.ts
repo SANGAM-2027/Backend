@@ -23,11 +23,12 @@ export interface KeyedId {
   id: string;
 }
 
+/** Team roster members have only a name: the form collects no contact details for them. */
 export interface NewParticipant {
   displayName: string;
-  email: string;
-  phone: string;
-  city: string;
+  email: string | null;
+  phone: string | null;
+  city: string | null;
   gender: string | null;
 }
 
@@ -43,7 +44,17 @@ export interface NewRegistration {
   age: number;
   gender: string | null;
   institution: string;
+  teamName?: string | null;
+  accompanyingName?: string | null;
   payloadVersion: string;
+}
+
+export interface NewTeamMember {
+  teamId: string;
+  participantId: string;
+  name: string;
+  age: number | null;
+  sortOrder: number;
 }
 
 export interface NewAccessibilityRecord {
@@ -59,6 +70,8 @@ export interface RegistrationsUnitOfWork {
   readonly idempotency: IdempotencyStore;
   readonly audit: AuditStore;
   listActiveEditions(): Promise<ActiveEditionRow[]>;
+  /** The stored switch for the type in the edition, or null when none is stored. */
+  findRegistrationTypeAccess(editionId: string, registrationType: string): Promise<boolean | null>;
   findEventsByKeys(editionId: string, keys: readonly string[]): Promise<EditionEventRow[]>;
   findNeedTypes(keys: readonly string[]): Promise<KeyedId[]>;
   findFoodPreferenceType(key: string): Promise<string | null>;
@@ -67,7 +80,9 @@ export interface RegistrationsUnitOfWork {
   insertParticipant(input: NewParticipant): Promise<string>;
   /** Returns null when the reference is already taken. */
   insertRegistration(input: NewRegistration): Promise<string | null>;
-  insertPendingEligibility(registrationId: string, participantId: string): Promise<void>;
+  insertPendingEligibility(registrationId: string, participantId: string, teamMemberId?: string | null): Promise<void>;
+  insertTeam(input: { registrationId: string; name: string; captainParticipantId: string }): Promise<string>;
+  insertTeamMember(input: NewTeamMember): Promise<string>;
   insertSubmittedHistory(registrationId: string, requestId: string): Promise<void>;
   insertEmergencyContact(registrationId: string, contact: { name: string; relation: string; phone: string }): Promise<void>;
   insertFoodPreference(registrationId: string, preferenceTypeId: string, other: string | null): Promise<void>;
@@ -134,6 +149,17 @@ export class PgRegistrationsUnitOfWork implements RegistrationsUnitOfWork {
     }));
   }
 
+  async findRegistrationTypeAccess(editionId: string, registrationType: string): Promise<boolean | null> {
+    const result = await this.query<AccessSql>(
+      `SELECT is_open
+       FROM registration_type_access
+       WHERE edition_id = $1 AND registration_type = $2
+       FOR SHARE`,
+      [editionId, registrationType],
+    );
+    return result.rows[0]?.is_open ?? null;
+  }
+
   async findEventsByKeys(editionId: string, keys: readonly string[]): Promise<EditionEventRow[]> {
     const result = await this.query<EventSql>(
       `SELECT id, event_key, status, registration_opens_at, registration_closes_at
@@ -197,8 +223,8 @@ export class PgRegistrationsUnitOfWork implements RegistrationsUnitOfWork {
       `INSERT INTO participant_registrations (
          registration_reference, edition_id, participant_id, registration_type, status, submitted_at,
          applicant_full_name, applicant_email, applicant_phone, city, age_at_registration, gender,
-         institution_name_submitted, submitted_payload_version
-       ) VALUES ($1, $2, $3, $4, 'submitted', now(), $5, $6, $7, $8, $9, $10, $11, $12)
+         institution_name_submitted, team_name_submitted, accompanying_name_submitted, submitted_payload_version
+       ) VALUES ($1, $2, $3, $4, 'submitted', now(), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
        ON CONFLICT (registration_reference) DO NOTHING
        RETURNING id`,
       [
@@ -213,18 +239,40 @@ export class PgRegistrationsUnitOfWork implements RegistrationsUnitOfWork {
         input.age,
         input.gender,
         input.institution,
+        input.teamName ?? null,
+        input.accompanyingName ?? null,
         input.payloadVersion,
       ],
     );
     return result.rows[0]?.id ?? null;
   }
 
-  async insertPendingEligibility(registrationId: string, participantId: string): Promise<void> {
+  async insertPendingEligibility(registrationId: string, participantId: string, teamMemberId: string | null = null): Promise<void> {
     await this.query(
-      `INSERT INTO registration_participant_eligibility (registration_id, participant_id, status)
-       VALUES ($1, $2, 'pending')`,
-      [registrationId, participantId],
+      `INSERT INTO registration_participant_eligibility (registration_id, participant_id, team_member_id, status)
+       VALUES ($1, $2, $3, 'pending')`,
+      [registrationId, participantId, teamMemberId],
     );
+  }
+
+  async insertTeam(input: { registrationId: string; name: string; captainParticipantId: string }): Promise<string> {
+    const result = await this.query<IdSql>(
+      `INSERT INTO teams (registration_id, team_name, captain_participant_id)
+       VALUES ($1, $2, $3)
+       RETURNING id`,
+      [input.registrationId, input.name, input.captainParticipantId],
+    );
+    return requiredId(result.rows[0]);
+  }
+
+  async insertTeamMember(input: NewTeamMember): Promise<string> {
+    const result = await this.query<IdSql>(
+      `INSERT INTO team_members (team_id, participant_id, member_name_at_submission, age_at_submission, sort_order)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id`,
+      [input.teamId, input.participantId, input.name, input.age, input.sortOrder],
+    );
+    return requiredId(result.rows[0]);
   }
 
   async insertSubmittedHistory(registrationId: string, requestId: string): Promise<void> {
@@ -345,6 +393,10 @@ function requiredId(row: IdSql | undefined): string {
 
 interface IdSql extends QueryResultRow {
   id: string;
+}
+
+interface AccessSql extends QueryResultRow {
+  is_open: boolean;
 }
 
 interface KeyedSql extends QueryResultRow {

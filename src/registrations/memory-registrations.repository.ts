@@ -15,6 +15,7 @@ import {
   type NewAccessibilityRecord,
   type NewParticipant,
   type NewRegistration,
+  type NewTeamMember,
   type RegistrationsUnitOfWork,
 } from './registrations.repository.js';
 
@@ -46,6 +47,14 @@ class MemoryRegistrationsUnit implements RegistrationsUnitOfWork {
         registrationOpensAt: row.registrationOpensAt,
         registrationClosesAt: row.registrationClosesAt,
       }));
+  }
+
+  async findRegistrationTypeAccess(editionId: string, registrationType: string): Promise<boolean | null> {
+    return (
+      this.state.registrationTypeAccess.find(
+        (row) => row.editionId === editionId && row.registrationType === registrationType,
+      )?.isOpen ?? null
+    );
   }
 
   async findEventsByKeys(editionId: string, keys: readonly string[]): Promise<EditionEventRow[]> {
@@ -97,20 +106,35 @@ class MemoryRegistrationsUnit implements RegistrationsUnitOfWork {
       status: 'submitted',
       applicantEmail: input.email,
       submittedAt: new Date(),
+      teamName: input.teamName ?? null,
+      accompanyingName: input.accompanyingName ?? null,
     });
     return id;
   }
 
-  async insertPendingEligibility(registrationId: string, participantId: string): Promise<void> {
+  async insertPendingEligibility(registrationId: string, participantId: string, teamMemberId: string | null = null): Promise<void> {
     this.state.eligibility.push({
       id: randomUUID(),
       registrationId,
       participantId,
+      teamMemberId,
       status: 'pending',
       decidedByUserId: null,
       decidedAt: null,
       reasonCode: null,
     });
+  }
+
+  async insertTeam(input: { registrationId: string; name: string; captainParticipantId: string }): Promise<string> {
+    const id = randomUUID();
+    this.state.teams.push({ id, ...input });
+    return id;
+  }
+
+  async insertTeamMember(input: NewTeamMember): Promise<string> {
+    const id = randomUUID();
+    this.state.teamMembers.push({ id, ...input });
+    return id;
   }
 
   async insertSubmittedHistory(registrationId: string): Promise<void> {

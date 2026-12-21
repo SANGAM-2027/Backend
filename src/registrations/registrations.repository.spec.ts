@@ -66,7 +66,7 @@ describe('PgRegistrationsUnitOfWork', () => {
     const eligibility = fakeQuery();
     await eligibility.unit.insertPendingEligibility(IDS.registration, IDS.participant);
     expect(eligibility.calls[0]?.text).toContain("'pending'");
-    expect(eligibility.calls[0]?.params).toEqual([IDS.registration, IDS.participant]);
+    expect(eligibility.calls[0]?.params).toEqual([IDS.registration, IDS.participant, null]);
 
     const consents = fakeQuery();
     await consents.unit.insertConsents(IDS.registration, IDS.participant, [
@@ -74,6 +74,29 @@ describe('PgRegistrationsUnitOfWork', () => {
       { consentTypeId: 'c2', choice: 'declined' },
     ]);
     expect(consents.calls[0]?.params).toEqual([IDS.registration, IDS.participant, ['c1', 'c2'], ['acknowledged', 'declined']]);
+  });
+
+  it('links roster members to the team and their eligibility to the member row', async () => {
+    const team = fakeQuery([{ id: 'team-1' }]);
+    await team.unit.insertTeam({ registrationId: IDS.registration, name: 'Pune Rockets', captainParticipantId: IDS.participant });
+    expect(team.calls[0]?.text).toContain('INSERT INTO teams');
+    expect(team.calls[0]?.params).toEqual([IDS.registration, 'Pune Rockets', IDS.participant]);
+
+    const member = fakeQuery([{ id: 'member-1' }]);
+    await member.unit.insertTeamMember({ teamId: 'team-1', participantId: IDS.participant, name: 'Kiran', age: null, sortOrder: 0 });
+    expect(member.calls[0]?.params).toEqual(['team-1', IDS.participant, 'Kiran', null, 0]);
+
+    const eligibility = fakeQuery();
+    await eligibility.unit.insertPendingEligibility(IDS.registration, IDS.participant, 'member-1');
+    expect(eligibility.calls[0]?.text).toContain('team_member_id');
+    expect(eligibility.calls[0]?.params).toEqual([IDS.registration, IDS.participant, 'member-1']);
+  });
+
+  it('reads the stored registration type switch, or null when none is stored', async () => {
+    const stored = fakeQuery([{ is_open: false }]);
+    await expect(stored.unit.findRegistrationTypeAccess(IDS.edition, 'team')).resolves.toBe(false);
+    expect(stored.calls[0]?.params).toEqual([IDS.edition, 'team']);
+    await expect(fakeQuery([]).unit.findRegistrationTypeAccess(IDS.edition, 'team')).resolves.toBeNull();
   });
 
   it('never touches meal entitlements, QR credentials, or Sangam IDs', async () => {

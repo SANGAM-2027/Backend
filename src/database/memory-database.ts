@@ -47,12 +47,15 @@ export interface MemoryRegistration {
   status: string;
   applicantEmail: string;
   submittedAt: Date;
+  teamName?: string | null;
+  accompanyingName?: string | null;
 }
 
 export interface MemoryEligibility {
   id: string;
   registrationId: string;
   participantId: string;
+  teamMemberId?: string | null;
   status: string;
   decidedByUserId: string | null;
   decidedAt: Date | null;
@@ -237,6 +240,14 @@ export interface MemoryAnnouncement {
   updatedAt: Date;
 }
 
+export interface MemoryRegistrationTypeAccess {
+  editionId: string;
+  registrationType: string;
+  isOpen: boolean;
+  updatedByUserId: string | null;
+  updatedAt: Date;
+}
+
 export interface MemoryState {
   sports: string[];
   needTypes: string[];
@@ -248,6 +259,9 @@ export interface MemoryState {
   participants: MemoryParticipant[];
   registrations: MemoryRegistration[];
   eligibility: MemoryEligibility[];
+  teams: { id: string; registrationId: string; name: string; captainParticipantId: string }[];
+  teamMembers: { id: string; teamId: string; participantId: string; name: string; age: number | null; sortOrder: number }[];
+  registrationTypeAccess: MemoryRegistrationTypeAccess[];
   approvalHistory: { registrationId: string; toStatus: string }[];
   emergencyContacts: { registrationId: string }[];
   foodPreferences: { registrationId: string; preferenceKey: string }[];
@@ -294,6 +308,9 @@ function seededState(): MemoryState {
     participants: [],
     registrations: [],
     eligibility: [],
+    teams: [],
+    teamMembers: [],
+    registrationTypeAccess: [],
     approvalHistory: [],
     emergencyContacts: [],
     foodPreferences: [],

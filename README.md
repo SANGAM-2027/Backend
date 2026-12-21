@@ -34,7 +34,7 @@ The launch sequence, with full contracts in `Documentation/API_SPECIFICATION.md`
 1. The administrator creates the edition: `POST /api/v1/admin/editions` (`Idempotency-Key` UUID required). The eight website events are attached as drafts.
 2. The administrator invites an organizer for that edition: `POST /api/v1/organizer/invitations` with `role: "organizer"`. The organizer signs in with the returned token.
 3. The organizer publishes events (`PATCH /api/v1/organizer/events/{eventId}` with `status` and `expectedStatus`), then opens registration (`PATCH /api/v1/organizer/editions/{editionId}` with `status: "active"`, both window bounds, and `version`). `GET /api/v1/organizer/editions/{editionId}` shows current state.
-4. Athletes register through the website: `POST /registrations`. Only `individual` registrations are accepted. Each starts with pending eligibility, no Sangam ID, and no meal entitlement.
+4. Athletes register through the website: `POST /registrations`. Each registration type is accepted only while the administrator has it open (see Registration access); by default only `individual` is. Each person starts with pending eligibility, no Sangam ID, and no meal entitlement. A team registration also creates a participant and a pending eligibility row for every roster member, linked through `teams` and `team_members`.
 5. The administrator marks each person eligible: `POST /api/v1/organizer/registrations/{registrationId}/participants/{participantId}/eligibility-decisions`. The first `eligible` decision assigns the next sequential Sangam ID for the edition's year: `SGM-2026-0001`, `SGM-2026-0002`, and so on. QR credentials are not issued yet (`qrCredentialStatus: "not_issued"`).
 6. The organizer invites volunteers with `role: "volunteer"`.
 
@@ -52,6 +52,16 @@ The website's marquee bar reads `GET /api/v1/announcements/active` (public, no s
 - `DELETE /api/v1/admin/announcements/{announcementId}`: `204`.
 
 Writes need `X-CSRF-Token` and are audited without the message text. Migration `0007` creates the `announcements` table.
+
+## Registration access
+
+Each website registration type (`individual`, `team`, `escort`, `official`, `volunteer`) has an open/closed switch per edition. With no switch saved, only `individual` is open. A submission is accepted only when public registration is enabled, one edition is inside its registration window, and the type is open; otherwise `POST /registrations` returns `422` before anything is stored.
+
+- `GET /api/v1/registration-access` (public, no session): `state` (`open`, `closed`, or `unavailable`), the window bounds, and `open` for each type, by the same rules as `POST /registrations`.
+- `GET /api/v1/admin/editions/{editionId}/registration-access` (`system.manage`): each type's `isOpen` and `isDefault`, plus `windowOpen` and `publicRegistrationEnabled`.
+- `PATCH /api/v1/admin/editions/{editionId}/registration-access` (`system.manage`, `X-CSRF-Token`): either `{ "all": true }` / `{ "all": false }` to open or close every type, or `{ "types": { "team": true, "official": false } }`. Audited as `registration_access.updated`.
+
+Migration `0008` creates the `registration_type_access` table.
 
 ## Database integration test
 
@@ -90,7 +100,7 @@ src/
   database/               pg pool; DatabaseService.query(text, params)
   auth/                   Google ID tokens, sessions, bootstrap, RBAC guards, edition scope
   editions/               admin edition creation, organizer edition and event status
-  registrations/          website POST /registrations, Sangam ID format and reference generator
+  registrations/          website POST /registrations, per-type registration access, Sangam ID format and reference generator
   eligibility/            administrator eligibility decisions and sequential Sangam ID assignment
   invitations/            one-time organizer and volunteer invitations
   announcements/          site-wide marquee announcements: public active list, administrator management

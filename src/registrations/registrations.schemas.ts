@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { REGISTRATION_TYPES } from './registration-types.js';
 
 const DISABILITY_CATEGORIES = [
   'locomotor',
@@ -39,7 +40,7 @@ const uniqueList = <T extends string>(items: z.ZodType<T>, max: number) =>
 /** `RegistrationPayload` from Frontend/lib/api.ts. Every level rejects unknown fields. */
 export const websiteRegistrationSchema = z
   .object({
-    registrationType: z.enum(['individual', 'team', 'escort', 'official', 'volunteer']),
+    registrationType: z.enum(REGISTRATION_TYPES),
     personal: z
       .object({
         fullName: text(200),
@@ -127,7 +128,9 @@ export const websiteRegistrationSchema = z
     if (!body.consent.dataProcessing) {
       ctx.addIssue({ code: 'custom', path: ['consent', 'dataProcessing'], message: 'Agree to the use of your data.' });
     }
-    if (body.registrationType === 'individual') {
+    const type = body.registrationType;
+    // Mirrors the website form: athletes give disability details, pick events, and confirm fitness.
+    if (type === 'individual' || type === 'team') {
       if (!body.disability) {
         ctx.addIssue({ code: 'custom', path: ['disability'], message: 'Choose a disability category.' });
       }
@@ -137,10 +140,21 @@ export const websiteRegistrationSchema = z
       if (!body.consent.medicalFitness) {
         ctx.addIssue({ code: 'custom', path: ['consent', 'medicalFitness'], message: 'Confirm medical fitness.' });
       }
-      if (body.team) ctx.addIssue({ code: 'custom', path: ['team'], message: 'Team details are only for team registrations.' });
-      if (body.accompanying) {
-        ctx.addIssue({ code: 'custom', path: ['accompanying'], message: 'Only escorts name a participant.' });
-      }
+    }
+    if ((type === 'escort' || type === 'volunteer') && body.events.length > 0) {
+      ctx.addIssue({ code: 'custom', path: ['events'], message: 'Escorts and volunteers do not choose events.' });
+    }
+    if (type === 'team' && !body.team) {
+      ctx.addIssue({ code: 'custom', path: ['team'], message: 'Enter the team name and members.' });
+    }
+    if (type !== 'team' && body.team) {
+      ctx.addIssue({ code: 'custom', path: ['team'], message: 'Team details are only for team registrations.' });
+    }
+    if (type === 'escort' && !body.accompanying) {
+      ctx.addIssue({ code: 'custom', path: ['accompanying'], message: 'Enter the participant you will accompany.' });
+    }
+    if (type !== 'escort' && body.accompanying) {
+      ctx.addIssue({ code: 'custom', path: ['accompanying'], message: 'Only escorts name a participant.' });
     }
   });
 
