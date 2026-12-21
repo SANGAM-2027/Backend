@@ -154,6 +154,8 @@ describe('AuthService', () => {
         participantId,
         displayName: 'Asha',
         registrationReference: 'REG-1',
+        registrationType: 'individual',
+        teamName: null,
         relationship: 'email_match',
       },
     ]);
@@ -163,6 +165,25 @@ describe('AuthService', () => {
       service.signInWithGoogle({ idToken, requestId: 'req_login0002' }),
       'ACCOUNT_DISABLED',
     );
+  });
+
+  it('reports the registration type and team name on a linked team registration', async () => {
+    const { memory, service } = build();
+    memory.seedParticipant({
+      displayName: 'Ravi',
+      registrationEmail: 'ravi@example.org',
+      registrationReference: 'REG-T1',
+      registrationType: 'team',
+      teamName: 'Thunder Wheels',
+    });
+    const signedIn = await service.signInWithGoogle({
+      idToken: await token('ravi-sub', 'ravi@example.org'),
+      requestId: 'req_login0003',
+    });
+
+    expect(signedIn.account.participantLinks).toEqual([
+      expect.objectContaining({ registrationType: 'team', teamName: 'Thunder Wheels' }),
+    ]);
   });
 
   it('grants a scanner invitation and refuses a mismatched or privileged invite', async () => {

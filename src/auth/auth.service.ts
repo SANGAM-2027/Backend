@@ -17,6 +17,8 @@ export interface AccountResponse {
     participantId: string;
     displayName: string;
     registrationReference: string | null;
+    registrationType: string | null;
+    teamName: string | null;
     relationship: 'email_match';
   }[];
 }

@@ -44,6 +44,10 @@ export interface ParticipantLink {
   participantId: string;
   displayName: string;
   registrationReference: string | null;
+  /** From the same latest registration as the reference; null when there is none. */
+  registrationType: string | null;
+  /** Team name as submitted, for team registrations only. */
+  teamName: string | null;
   relationship: 'email_match';
 }
 
@@ -417,15 +421,20 @@ export class PgAuthUnitOfWork implements AuthUnitOfWork {
     );
     const links = await this.query<LinkSql>(
       `SELECT p.id AS participant_id, p.display_name, l.relationship_type,
-              (
-                SELECT reg.registration_reference
-                FROM participant_registrations reg
-                WHERE reg.participant_id = p.id
-                ORDER BY reg.submitted_at DESC NULLS LAST, reg.created_at DESC
-                LIMIT 1
-              ) AS registration_reference
+              latest.registration_reference, latest.registration_type, latest.team_name
        FROM participant_account_links l
        JOIN participants p ON p.id = l.participant_id
+       LEFT JOIN LATERAL (
+         SELECT reg.registration_reference, reg.registration_type,
+                COALESCE(
+                  (SELECT t.team_name FROM teams t WHERE t.registration_id = reg.id ORDER BY t.created_at LIMIT 1),
+                  reg.team_name_submitted
+                ) AS team_name
+         FROM participant_registrations reg
+         WHERE reg.participant_id = p.id
+         ORDER BY reg.submitted_at DESC NULLS LAST, reg.created_at DESC
+         LIMIT 1
+       ) latest ON true
        WHERE l.user_id = $1 AND l.revoked_at IS NULL
        ORDER BY l.created_at, p.id`,
       [userId],
@@ -441,6 +450,8 @@ export class PgAuthUnitOfWork implements AuthUnitOfWork {
         participantId: row.participant_id,
         displayName: row.display_name,
         registrationReference: row.registration_reference,
+        registrationType: row.registration_type,
+        teamName: row.registration_type === 'team' ? row.team_name : null,
         relationship: 'email_match',
       })),
     };
@@ -512,4 +523,6 @@ interface LinkSql extends QueryResultRow {
   display_name: string;
   relationship_type: string;
   registration_reference: string | null;
+  registration_type: string | null;
+  team_name: string | null;
 }

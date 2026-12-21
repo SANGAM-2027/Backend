@@ -31,6 +31,8 @@ interface MemoryRegistration {
   participantId: string;
   email: string | null;
   reference: string;
+  registrationType?: string;
+  teamName?: string | null;
   submittedAt: Date | null;
   createdAt: Date;
 }
@@ -135,6 +137,8 @@ export class MemoryAuthRepository extends AuthRepository {
     email?: string | null;
     registrationEmail?: string | null;
     registrationReference?: string;
+    registrationType?: string;
+    teamName?: string | null;
   }): string {
     const id = randomUUID();
     this.state.participants.push({
@@ -147,6 +151,8 @@ export class MemoryAuthRepository extends AuthRepository {
         participantId: id,
         email: input.registrationEmail ? input.registrationEmail.trim().toLowerCase() : null,
         reference: input.registrationReference,
+        registrationType: input.registrationType ?? 'individual',
+        teamName: input.teamName ?? null,
         submittedAt: new Date(),
         createdAt: new Date(),
       });
@@ -441,6 +447,8 @@ class MemoryAuthUnit implements AuthUnitOfWork {
             participantId: participant.id,
             displayName: participant.displayName,
             registrationReference: registration?.reference ?? null,
+            registrationType: registration?.registrationType ?? null,
+            teamName: registration?.registrationType === 'team' ? (registration.teamName ?? null) : null,
             relationship: 'email_match' as const,
           },
         ];
